@@ -28,10 +28,15 @@
         <p class="text-xs text-ink-500">Rank every option. 1 = favourite, {{ poll.choices.count }} = least.</p>
         <fieldset class="space-y-2">
           {% for field in vote_form %}
-            <label class="flex items-center justify-between gap-3 rounded-md border border-ink-200 px-3 py-2 hover:border-brand-300 hover:bg-brand-50/40 transition-colors cursor-pointer">
-              <span class="text-sm font-medium text-ink-800">{{ field.label }}</span>
-              {{ field }}
-            </label>
+            <div>
+              <label class="flex items-center justify-between gap-3 rounded-md border border-ink-200 px-3 py-2 hover:border-brand-300 hover:bg-brand-50/40 transition-colors cursor-pointer">
+                <span class="text-sm font-medium text-ink-800">{{ field.label }}</span>
+                {{ field }}
+              </label>
+              {% for error in field.errors %}
+                <div class="mt-1 text-xs text-red-600">{{ error }}</div>
+              {% endfor %}
+            </div>
           {% endfor %}
         </fieldset>
       {% else %}
@@ -43,11 +48,24 @@
             </label>
           {% endfor %}
         </fieldset>
+        {% for error in vote_form.choice.errors %}
+          <div class="text-xs text-red-600">{{ error }}</div>
+        {% endfor %}
       {% endif %}
 
-      {% if vote_form.errors %}
-        <div class="text-xs text-red-600">{{ vote_form.errors|default:"" }}</div>
-      {% endif %}
+      {% comment %}
+        Render errors one message per line. Printing the whole `errors` dict
+        here would auto-escape its <ul class="errorlist"> markup into visible
+        text (including the raw "__all__" key). Non-field errors carry the
+        cross-field ranking rules; the per-field loops above surface the
+        field-level errors (e.g. a single-choice vote submitted with no
+        option selected) next to their controls — without them a bound form
+        that failed a required-field check would re-render with no visible
+        explanation.
+      {% endcomment %}
+      {% for error in vote_form.non_field_errors %}
+        <div class="text-xs text-red-600">{{ error }}</div>
+      {% endfor %}
 
       <button type="submit"
               class="w-full px-4 py-2.5 rounded-md bg-brand-600 text-white font-medium text-sm hover:bg-brand-700 transition-colors disabled:opacity-50">
