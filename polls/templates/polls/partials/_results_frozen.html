@@ -1,6 +1,18 @@
 {% load poll_extras %}
-{# Shown when results are frozen and the viewer isn't the owner. #}
-<div id="poll-results" class="space-y-3">
+{% comment %}
+  Shown when results are frozen and the viewer isn't the owner. This partial
+  KEEPS the same polling wrapper (hx-get + every-N trigger) as the live
+  results partial: it replaces _results.html via outerHTML, so without these
+  attributes HTMX would stop polling and a viewer whose page already swapped
+  into this state could never automatically discover that the owner unfroze
+  the poll. The next poll after an unfreeze returns _results.html again and
+  live refresh resumes.
+{% endcomment %}
+<div id="poll-results"
+     hx-get="{% url 'polls:results' poll.slug %}"
+     hx-trigger="every {{ POLL_SETTINGS.HTMX_POLL_INTERVAL_SECONDS }}s"
+     hx-swap="outerHTML"
+     class="space-y-3">
   <div class="rounded-md border border-amber-200 bg-amber-50 text-amber-800 px-3 py-4 text-sm text-center">
     <p class="font-medium">Results are currently frozen.</p>
     <p class="mt-1 text-amber-700">The poll owner has hidden live counts. Check back later.</p>
