@@ -34,6 +34,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.db import transaction
 from django.db.models import Count
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, redirect
@@ -143,10 +144,22 @@ class PollCreateView(LoginRequiredMixin, CreateView):
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        if self.request.method == "POST":
-            ctx["choice_formset"] = ChoiceFormSet(self.request.POST, instance=self.object)
+        if "choice_formset" in kwargs:
+            # form_valid()/form_invalid() deliberately supplied an already
+            # constructed formset — keep it. Rebuilding a fresh one here would
+            # silently discard the validation errors the caller wants rendered
+            # (e.g. the duplicate-choice message), which is exactly the bug
+            # where "Yes"/"yes" was rejected with no explanation shown.
+            formset = kwargs["choice_formset"]
+        elif self.request.method == "POST":
+            formset = ChoiceFormSet(self.request.POST, instance=self.object)
         else:
-            ctx["choice_formset"] = ChoiceFormSet(instance=self.object)
+            formset = ChoiceFormSet(instance=self.object)
+        if formset.is_bound:
+            # Force validation now so the errors (field-level AND the formset's
+            # non-form errors) are cached before the template renders them.
+            formset.is_valid()
+        ctx["choice_formset"] = formset
         return ctx
 
     def form_valid(self, form):
@@ -155,6 +168,9 @@ class PollCreateView(LoginRequiredMixin, CreateView):
         persist anything once both the form and the formset are valid. The
         poll is saved first (so it gets a pk + slug), then each choice is
         re-pointed at the saved poll before being written.
+
+        Both writes happen inside one transaction: a poll row without its
+        choices (or a crash between the two steps) must never be visible.
         """
         self.object = form.save(commit=False)
         self.object.created_by = self.request.user
@@ -165,22 +181,17 @@ class PollCreateView(LoginRequiredMixin, CreateView):
                 self.get_context_data(form=form, choice_formset=formset)
             )
 
-        self.object.save()  # now has a pk + slug
-        formset.instance = self.object
-        for idx, choice in enumerate(formset.save(commit=False)):
-            choice.poll = self.object  # FK was None at construction time
-            choice.order = idx
-            choice.save()
+        with transaction.atomic():
+            self.object.save()  # now has a pk + slug
+            formset.instance = self.object
+            for idx, choice in enumerate(formset.save(commit=False)):
+                choice.poll = self.object  # FK was None at construction time
+                choice.order = idx
+                choice.save()
         messages.success(self.request, "Poll created.")
         # Skip ModelFormMixin.form_valid() — it would call form.save() again
         # (a redundant UPDATE) on the instance we already persisted above.
         return HttpResponseRedirect(self.get_success_url())
-
-    def form_invalid(self, form):
-        formset = ChoiceFormSet(self.request.POST)
-        return self.render_to_response(
-            self.get_context_data(form=form, choice_formset=formset)
-        )
 
 
 # ---------------------------------------------------------------------------
