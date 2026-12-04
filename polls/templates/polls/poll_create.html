@@ -77,12 +77,15 @@
   </div>
 </form>
 
-{# Empty form template for the add-choice button. #}
+{# Empty form template for the add-choice button.
+   Rendered by Django's ``empty_form`` so the field name carries the formset
+   prefix ("choices-__prefix__-text"). A hand-written name missing the prefix
+   (e.g. "__prefix__-text" → "6-text") is silently dropped by Django on
+   submit — the option the user typed simply never gets saved. #}
 <div id="empty-form-template" class="hidden">
   <div class="choice-form flex items-center gap-2">
     <span class="text-xs text-ink-400 w-5 tabular-nums"></span>
-    <input type="text" name="__prefix__-text" placeholder="Choice text" maxlength="200"
-           class="flex-1 rounded-md border-ink-200 px-3 py-2 text-sm focus:border-brand-400 focus:ring-brand-400">
+    {{ choice_formset.empty_form.text }}
   </div>
 </div>
 
