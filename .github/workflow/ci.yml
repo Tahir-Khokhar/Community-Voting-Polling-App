@@ -1,0 +1,66 @@
+name: CI
+
+# Runs the full test suite twice:
+#   1. on SQLite (default, zero-config local dev) — 1 concurrency test is
+#      skipped there because SQLite has no real row locks;
+#   2. on PostgreSQL (the production backend) — so the select_for_update()
+#      concurrency path is actually exercised before relying on it in prod.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests-sqlite:
+    runs-on: ubuntu-latest
+    env:
+      DJANGO_DEBUG: "True"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Django system checks
+        run: python manage.py check
+      - name: No pending migrations
+        run: python manage.py makemigrations --check --dry-run
+      - name: Test suite (SQLite)
+        run: python manage.py test polls -v 2
+
+  tests-postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: polls
+          POSTGRES_USER: polls
+          POSTGRES_PASSWORD: polls
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U polls"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DJANGO_DEBUG: "True"
+      DJANGO_DB_ENGINE: django.db.backends.postgresql
+      DJANGO_DB_NAME: polls
+      DJANGO_DB_USER: polls
+      DJANGO_DB_PASSWORD: polls
+      DJANGO_DB_HOST: 127.0.0.1
+      DJANGO_DB_PORT: "5432"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt psycopg[binary]
+      - name: Django system checks (PostgreSQL)
+        run: python manage.py check
+      - name: Migrations apply cleanly on PostgreSQL
+        run: python manage.py migrate
+      - name: Test suite (PostgreSQL — includes concurrency tests)
+        run: python manage.py test polls -v 2
