@@ -1,35 +1,81 @@
 """Admin registration for the polls app."""
 
-from django.contrib import admin
+from django import forms
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 
 from .models import Ballot, Choice, Poll, Vote
 
 
-class ChoiceInline(admin.TabularInline):
+def poll_has_ballots(poll) -> bool:
+    """
+    THE shared post-vote lock rule.
+
+    A poll that already has ballots must not gain, lose, or re-label choices —
+    recorded ballots (and their Borda scores) refer to the choice set that
+    existed when the votes were cast. Both admin surfaces that edit choices
+    (the ChoiceInline on the Poll page and the standalone ChoiceAdmin page)
+    go through this one helper so they can never drift apart again.
+    """
+    return poll is not None and poll.total_ballots() > 0
+
+
+class ChoiceEditGuardMixin:
+    """
+    Guard rules shared by every admin surface that edits Choice rows.
+
+    Two protections, applied identically to the inline (on the Poll page) and
+    the standalone Choice page:
+
+    1. The denormalised counters (``vote_count`` / ``borda_score``) are
+       maintained exclusively by ``Poll.cast_vote()`` / ``Poll.recount()``.
+       Hand-editing them desyncs the displayed results from the Ballot/Vote
+       rows, so they are read-only on EVERY form — locked or not, add page or
+       change page, inline or standalone.
+    2. Once the parent poll has ballots, the fields in ``LOCKED_FIELDS``
+       become read-only too. The standalone admin additionally locks the
+       ``poll`` FK (re-pointing a recorded vote's choice onto another poll
+       corrupts that poll's results); the inline cannot change the parent
+       anyway, so it only locks the label text.
+    """
+
+    COUNTER_FIELDS = ("vote_count", "borda_score")
+    LOCKED_FIELDS = ("text", "poll")
+
+    def _is_locked(self, obj) -> bool:
+        """True when ``obj`` (a Poll or a Choice) belongs to a voted poll."""
+        poll = obj if isinstance(obj, Poll) else getattr(obj, "poll", None)
+        return poll_has_ballots(poll)
+
+    def get_readonly_fields(self, request, obj=None):
+        readonly = list(super().get_readonly_fields(request, obj))
+        for field in self.COUNTER_FIELDS:
+            if field not in readonly:
+                readonly.append(field)
+        if self._is_locked(obj):
+            for field in self.LOCKED_FIELDS:
+                if field not in readonly:
+                    readonly.append(field)
+        return tuple(readonly)
+
+
+class ChoiceInline(ChoiceEditGuardMixin, admin.TabularInline):
     model = Choice
     extra = 2
     ordering = ("order",)
-
-    def _locked(self, obj):
-        """A poll that already has ballots must not gain, lose, or re-label
-        choices — recorded ballots (and their Borda scores) refer to the
-        choice set that existed when the votes were cast."""
-        return obj is not None and obj.total_ballots() > 0
+    # Each inline row is fixed to its parent poll, so only the label text
+    # freezes once voting begins (the poll FK is handled by the parent page).
+    LOCKED_FIELDS = ("text",)
 
     def has_add_permission(self, request, obj):
-        return not self._locked(obj)
+        return not self._is_locked(obj)
 
     def has_delete_permission(self, request, obj):
-        return not self._locked(obj)
+        return not self._is_locked(obj)
 
     def get_extra(self, request, obj=None, **kwargs):
         # No blank "add another choice" rows once the poll has ballots.
-        return 0 if self._locked(obj) else self.extra
-
-    def get_readonly_fields(self, request, obj=None):
-        if self._locked(obj):
-            return ("text",)
-        return super().get_readonly_fields(request, obj)
+        return 0 if self._is_locked(obj) else self.extra
 
 
 @admin.register(Poll)
@@ -49,15 +95,69 @@ class PollAdmin(admin.ModelAdmin):
         return readonly
 
 
+class ChoiceAdminForm(forms.ModelForm):
+    """
+    Guard the standalone Choice admin against the one thing its permissions
+    cannot see: which poll a choice lands on.
+
+    ``has_add_permission()`` runs before a poll is selected, so the "no new
+    choices once voting has begun" rule is enforced here at form-cleaning
+    time. The same check blocks re-pointing an existing choice onto a poll
+    that already has ballots. (Moving a choice between polls without ballots
+    stays allowed — no recorded ballot refers to it.)
+    """
+
+    class Meta:
+        model = Choice
+        fields = "__all__"
+
+    def clean(self):
+        cleaned = super().clean()
+        poll = cleaned.get("poll")
+        if poll is None:
+            return cleaned
+        # self.instance.poll_id is the poll the choice currently belongs to
+        # (None while adding); cleaned_data["poll"] is the *submitted* one.
+        if poll_has_ballots(poll) and poll.pk != self.instance.poll_id:
+            self.add_error(
+                "poll",
+                forms.ValidationError(
+                    "Choices cannot be added to or moved onto a poll that "
+                    "already has ballots."
+                ),
+            )
+        return cleaned
+
+
 @admin.register(Choice)
-class ChoiceAdmin(admin.ModelAdmin):
+class ChoiceAdmin(ChoiceEditGuardMixin, admin.ModelAdmin):
     list_display = ("text", "poll", "order", "vote_count", "borda_score")
     list_filter = ("poll__poll_type",)
     search_fields = ("text",)
     autocomplete_fields = ("poll",)
-    # The counters are denormalised cache values maintained by cast_vote() /
-    # recount(); typing them by hand desyncs them from the Ballot/Vote rows.
-    readonly_fields = ("vote_count", "borda_score")
+    form = ChoiceAdminForm
+
+    def has_delete_permission(self, request, obj=None):
+        # A single-choice delete is per-object, so the lock is visible here.
+        if obj is not None and self._is_locked(obj):
+            return False
+        return super().has_delete_permission(request, obj)
+
+    def delete_queryset(self, request, queryset):
+        # The delete_selected action only checks has_delete_permission(request)
+        # with no object, so per-object lock enforcement happens here: refuse
+        # the whole batch if ANY selected choice belongs to a poll with
+        # ballots (partial deletion would corrupt that poll's Borda maths).
+        if any(self._is_locked(choice) for choice in queryset):
+            self.message_user(
+                request,
+                "Choices on polls that already have ballots cannot be deleted "
+                "(recorded ballots refer to the choice set that existed when "
+                "the votes were cast).",
+                level=messages.ERROR,
+            )
+            raise PermissionDenied()
+        super().delete_queryset(request, queryset)
 
 
 @admin.register(Ballot)
