@@ -1348,6 +1348,89 @@ class CreateFlowRegressionTests(TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Regression tests: poll creation must roll back atomically
+# ---------------------------------------------------------------------------
+
+class PollCreationRollbackTests(TestCase):
+    """form_valid() wraps the poll + its choices in ONE transaction.
+
+    If saving any choice blows up mid-way, the whole creation must roll
+    back: no half-written choice set, and no poll row stranded without its
+    choices (it would show up as a votable poll with zero options).
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user("creator", password="secret")
+        self.client.force_login(self.user)
+
+    def _post_two_choices(self):
+        data = {
+            "title": "Rollback probe",
+            "description": "d",
+            "poll_type": "single",
+            "voting_mode": "anonymous",
+            "choices-TOTAL_FORMS": "5",
+            "choices-INITIAL_FORMS": "0",
+            "choices-MIN_NUM_FORMS": "0",
+            "choices-MAX_NUM_FORMS": "1000",
+            "choices-0-text": "Alpha",
+            "choices-1-text": "Beta",
+        }
+        # The simulated failure propagates out of the view (after the
+        # rollback); the test client surfaces it here rather than turning
+        # it into a 500 page.
+        with self.assertRaises(RuntimeError):
+            self.client.post("/create/", data)
+
+    def test_failure_during_second_choice_save_leaves_nothing_behind(self):
+        """Poll saved, choice 1 saved, choice 2 explodes -> ALL of it rolls back."""
+        real_save = Choice.save
+        calls = {"n": 0}
+
+        def flaky_save(choice_instance, *args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:  # first choice written, second one fails
+                raise RuntimeError("simulated database failure")
+            return real_save(choice_instance, *args, **kwargs)
+
+        with patch.object(Choice, "save", flaky_save):
+            self._post_two_choices()
+
+        self.assertEqual(Poll.objects.count(), 0)    # no empty/orphan poll
+        self.assertEqual(Choice.objects.count(), 0)  # no partial choice set
+
+    def test_failure_on_first_choice_also_rolls_back_poll(self):
+        """Even the very first choice failing must leave no poll behind."""
+        def broken_save(choice_instance, *args, **kwargs):
+            raise RuntimeError("simulated database failure")
+
+        with patch.object(Choice, "save", broken_save):
+            self._post_two_choices()
+
+        self.assertEqual(Poll.objects.count(), 0)
+        self.assertEqual(Choice.objects.count(), 0)
+
+    def test_without_failure_the_request_persists_everything(self):
+        """Contrast guard: a clean request still commits poll AND choices,
+        proving the rollback tests fail for the right reason."""
+        resp = self.client.post("/create/", {
+            "title": "Sane probe",
+            "description": "d",
+            "poll_type": "single",
+            "voting_mode": "anonymous",
+            "choices-TOTAL_FORMS": "2",
+            "choices-INITIAL_FORMS": "0",
+            "choices-MIN_NUM_FORMS": "0",
+            "choices-MAX_NUM_FORMS": "1000",
+            "choices-0-text": "Alpha",
+            "choices-1-text": "Beta",
+        })
+        self.assertRedirects(resp, "/")
+        poll = Poll.objects.get(title="Sane probe")
+        self.assertEqual(poll.choices.count(), 2)
+
+
+# ---------------------------------------------------------------------------
 # Regression tests: keep the owner's feedback fixes from regressing
 # ---------------------------------------------------------------------------
 
