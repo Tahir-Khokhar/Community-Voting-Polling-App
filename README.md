@@ -301,7 +301,11 @@ Postgres path above. MySQL is **not** a verified production backend.
    and it **refuses to start** if `DJANGO_SECRET_KEY` is missing, so a deploy
    that forgot a variable fails safe instead of running with debug pages and a
    forgeable signing key.
-2. **Database.** Point `DJANGO_DB_*` at PostgreSQL.
+2. **Database.** Install the PostgreSQL driver first: `pip install
+   psycopg[binary]`. It is deliberately not in `requirements.txt`, which
+   targets the zero-config SQLite dev setup — skipping this step makes
+   `migrate` fail with "Error loading psycopg module". Then point
+   `DJANGO_DB_*` at PostgreSQL.
 3. **Cache.** Set `DJANGO_CACHE_BACKEND` to a shared backend (Redis/memcached)
    so the vote-attempt throttle is consistent across workers.
 4. **Static files.** `python manage.py collectstatic` and serve `STATIC_ROOT`
