@@ -312,11 +312,23 @@ Postgres path above. MySQL is **not** a verified production backend.
    from your web server / CDN.
 5. **WSGI/ASGI server.** Run under `gunicorn` (or `uvicorn`/`daphne` if you add
    ASGI): `gunicorn config.wsgi:application`.
-6. **Tailwind.** Replace the Play CDN with a locally built `tailwind.css`
+6. **Reverse proxy (client IPs).** Behind nginx/Cloudflare/…, `REMOTE_ADDR` is
+   the proxy's address, so every visitor would share one throttle bucket and
+   one per-IP ballot cap. Set `POLL_SETTINGS["TRUSTED_PROXY_COUNT"]` to the
+   number of proxies between the browser and Django (browser → Cloudflare →
+   nginx → Django means `2`); the client address is then read from
+   `POLL_SETTINGS["TRUSTED_PROXY_HEADER"]` (default `X-Forwarded-For`) as the
+   entry that many places from the **right** — the value your outermost
+   trusted proxy appended. Entries further left are client-supplied and
+   spoofable, so the count must match the real proxy chain. With no setting
+   (default `0`) only `REMOTE_ADDR` is trusted and a client-supplied
+   `X-Forwarded-For` can never influence the result. See
+   `polls/throttling.py::client_ip`.
+7. **Tailwind.** Replace the Play CDN with a locally built `tailwind.css`
    (the CDN injects inline `<style>` at runtime, which is why `style-src` keeps
    `'unsafe-inline'` in dev). With a built stylesheet you can drop
    `'unsafe-inline'` from `CSP_STYLE_SRC` entirely.
-7. **Verify.** `python manage.py check --deploy` reports **0 issues** when run
+8. **Verify.** `python manage.py check --deploy` reports **0 issues** when run
    with a strong key and `DEBUG=False`.
 
 ---
@@ -355,12 +367,17 @@ Postgres path above. MySQL is **not** a verified production backend.
   common-password, all-numeric) server-side before any account is created.
 - **Throttle.** A per-IP+poll vote-attempt limiter (Django cache) brakes
   scripted abuse of the vote endpoint. It is an abuse brake, not a security
-  boundary.
+  boundary. The client IP is `REMOTE_ADDR` unless the deployment explicitly
+  configures trusted proxies (`POLL_SETTINGS["TRUSTED_PROXY_COUNT"]`, see the
+  deployment checklist) — a client-supplied `X-Forwarded-For` is ignored by
+  default.
 - **Per-IP ballot cap.** Successful anonymous ballots from a single IP on one
   poll are capped at `ANON_IP_BALLOT_LIMIT_PER_DAY` (default 3) per rolling 24h
   window, enforced inside `cast_vote()`. This closes the cookie-less bypass
   where every request mints a fresh token and records a ballot. Authenticated
-  polls are not affected.
+  polls are not affected. The same trusted-proxy configuration governs which
+  address counts as "one IP" behind a reverse proxy (unchecked, a proxy would
+  collapse every visitor into one cap bucket).
 - **Counter integrity.** `Ballot.user` is `SET_NULL`, so deleting a user never
   cascades their ballots (or the counters that count them) away. The admin
   makes the denormalised counters read-only, locks `poll_type` and choice
@@ -384,7 +401,17 @@ vote per *valid voter token / browser identity*, **not** one vote per human.
 A determined user can clear cookies (or wait for the token to expire, after
 which a fresh token is minted) and vote again. The token prevents casual
 double-voting and forgery, not determined multi-voting. Use authenticated
-polls if one-vote-per-identity must be tied to an account.
+polls if one-vote-per-identity must be tied to an account. This caveat is
+surfaced in-product — as help text plus a highlighted warning next to the
+mode selector on the poll creation page, and as a notice above the vote form
+on every anonymous poll (detail page and widget).
+
+Because `poll_type` (the scoring model) and `voting_mode` (the repeat-voter
+identity rule) are baked into recorded ballots, the admin locks both once a
+poll has ballots: the change form renders them read-only, and `PollAdminForm`
+rejects an explicit flip — switching a voted poll between anonymous and
+authenticated would change how "already voted" is resolved and could hand
+someone a second ballot under the new mode.
 
 **Hiding results vs. closing voting.** `results_frozen` hides the live result
 counts from non-owners (voters see the form, owners/superusers see the
