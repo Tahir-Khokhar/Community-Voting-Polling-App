@@ -72,6 +72,34 @@ if not DEBUG and not IS_TEST_RUN:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 
+# --- Reverse proxy / client IP resolution ---------------------------------
+# How many trusted reverse proxies (nginx, Caddy, a cloud load balancer) sit
+# in front of Django. 0 = direct connections (the dev-server default):
+# polls.throttling.client_ip() then uses REMOTE_ADDR, which the client cannot
+# spoof. Behind proxies REMOTE_ADDR is the proxy's address, so without this
+# every visitor shares one IP and the per-IP vote throttle / anonymous-ballot
+# cap would lump them all together — or trip for an entire office NAT.
+#
+#   DJANGO_TRUSTED_PROXY_DEPTH  — number of trusted proxies in the chain.
+#   DJANGO_TRUSTED_PROXY_HEADER — META key carrying the client chain. Default
+#                                 HTTP_X_FORWARDED_FOR (the de-facto standard,
+#                                 appended one entry per hop). A single-address
+#                                 header such as HTTP_X_REAL_IP (nginx) also
+#                                 works, with depth=1.
+#
+# Anti-spoofing: the client address is read from the entry `depth` places from
+# the RIGHT of the chain — the position the outermost trusted proxy appended —
+# never from the left, where a client can inject anything. Missing/malformed
+# values fail closed to REMOTE_ADDR. Count ONLY proxies you control: setting
+# the depth higher than the real chain would shift the selection into the
+# client-chosen part of the header. Mirrors the trust model of
+# SECURE_PROXY_SSL_HEADER above.
+TRUSTED_PROXY_DEPTH = int(os.environ.get("DJANGO_TRUSTED_PROXY_DEPTH", "0") or "0")
+TRUSTED_PROXY_HEADER = os.environ.get(
+    "DJANGO_TRUSTED_PROXY_HEADER", "HTTP_X_FORWARDED_FOR"
+)
+
+
 # --- Applications ---------------------------------------------------------
 INSTALLED_APPS = [
     "django.contrib.admin",

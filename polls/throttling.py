@@ -12,12 +12,18 @@ is consistent across workers; with ``LocMemCache`` (the dev default) the
 counter is per-process, which is fine for a single dev server.
 
 Behind a reverse proxy, ``REMOTE_ADDR`` is the proxy's address, not the
-client's. Configure your proxy to set ``X-Forwarded-For`` and trust it in
-Django only if you run behind a trusted proxy (see SECURE_PROXY_SSL_HEADER for
-the analogous pattern). For the dev server ``REMOTE_ADDR`` is the real client.
+client's. Set ``TRUSTED_PROXY_DEPTH`` (env: ``DJANGO_TRUSTED_PROXY_DEPTH``)
+to the number of trusted proxies in front of Django and ``client_ip()``
+recovers the real client address from ``X-Forwarded-For`` (or
+``DJANGO_TRUSTED_PROXY_HEADER``) — spoof-proof, because only the entries
+*trusted proxies appended* are consulted, and anything missing or malformed
+falls back to ``REMOTE_ADDR``. For the dev server ``REMOTE_ADDR`` is the real
+client. (See ``SECURE_PROXY_SSL_HEADER`` for the analogous trust pattern.)
 """
 
 from __future__ import annotations
+
+import ipaddress
 
 from django.conf import settings
 from django.core.cache import cache
@@ -36,8 +42,47 @@ def _key(ip: str, poll_id: int) -> str:
 
 
 def client_ip(request) -> str:
-    """Best-effort client IP. Uses REMOTE_ADDR (the transport-level peer)."""
-    return request.META.get("REMOTE_ADDR", "") or "unknown"
+    """
+    Best-effort client address for the throttle and the per-IP ballot cap.
+
+    Direct connections (``TRUSTED_PROXY_DEPTH`` = 0, the default):
+    ``REMOTE_ADDR`` — the transport-level peer, which the client cannot
+    spoof.
+
+    Behind trusted reverse proxies (depth >= 1): each trusted proxy APPENDS
+    the address it received the request from to the ``TRUSTED_PROXY_HEADER``
+    chain (``HTTP_X_FORWARDED_FOR`` by default; a single-address header such
+    as nginx's ``HTTP_X_REAL_IP`` works with depth=1). Client-supplied
+    entries therefore always end up to the LEFT of everything the trusted
+    proxies appended, so taking the entry ``depth`` places from the RIGHT
+    cannot be spoofed by the client — with depth=1 that is simply the
+    right-most entry. A missing, malformed or too-short header falls back to
+    ``REMOTE_ADDR``: fail closed to the transport address rather than
+    trusting an unverifiable value (the worst case behind a proxy is that
+    visitors share the proxy's address, never that a forged header is
+    believed).
+    """
+    remote = request.META.get("REMOTE_ADDR", "") or "unknown"
+    depth = getattr(settings, "TRUSTED_PROXY_DEPTH", 0)
+    if depth <= 0:
+        return remote
+    header = getattr(settings, "TRUSTED_PROXY_HEADER", "HTTP_X_FORWARDED_FOR")
+    raw = request.META.get(header, "")
+    if not raw:
+        return remote
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if len(parts) < depth:
+        # Fewer hops than configured — misconfiguration, or a request that
+        # skipped part of the proxy chain. Do not trust the header.
+        return remote
+    candidate = parts[-depth]
+    try:
+        ipaddress.ip_address(candidate)
+    except ValueError:
+        # Garbage entry (e.g. "unknown", or RFC 7239 "for=..." syntax — the
+        # proxy did not do what we configured it to). Do not trust the header.
+        return remote
+    return candidate
 
 
 def vote_attempt_allowed(request, poll_id: int) -> bool:

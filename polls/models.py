@@ -106,9 +106,26 @@ class Poll(models.Model):
         return user is not None and (user.is_superuser or user == self.created_by)
 
     def has_voted(self, user, voter_token) -> bool:
-        """Has this user/token already cast a ballot on this poll?"""
-        if user is not None and user.is_authenticated:
-            return self.ballots.filter(user=user).exists()
+        """
+        Has this visitor already cast a ballot on this poll?
+
+        Follows the poll's *voting mode*, not the viewer's login state — the
+        branch here must mirror the uniqueness key ``cast_vote()`` actually
+        enforces for this poll:
+
+        * Anonymous poll → the signed voter token is the identity (a ballot
+          may exist with ``user=NULL`` for a visitor who voted logged-out).
+          Checking the user first would wrongly report "not voted" and
+          re-render the vote form to someone who already voted — e.g. a
+          logged-out voter who signs in and reloads the page.
+        * Authenticated poll → the user account is the identity (anonymous
+          visitors never get a token here).
+        """
+        if self.requires_auth:
+            return bool(
+                user is not None and user.is_authenticated
+                and self.ballots.filter(user=user).exists()
+            )
         if voter_token:
             return self.ballots.filter(voter_token=voter_token).exists()
         return False
