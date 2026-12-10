@@ -213,6 +213,8 @@ that key — a committed fallback would be forgeable). Summary:
 | `DJANGO_EMAIL_BACKEND` | console | `...smtp.EmailBackend` for prod password-reset. |
 | `DJANGO_EMAIL_HOST/PORT/USER/PASSWORD/USE_TLS` | — | SMTP config. |
 | `DJANGO_DEFAULT_FROM_EMAIL` | `noreply@localhost` | From address. |
+| `DJANGO_TRUSTED_PROXY_DEPTH` | `0` | Number of trusted reverse proxies in front of Django. `0` (default) trusts only `REMOTE_ADDR` — correct for direct connections / dev. Set to your proxy count in production (e.g. `1` behind nginx). |
+| `DJANGO_TRUSTED_PROXY_HEADER` | `HTTP_X_FORWARDED_FOR` | META key carrying the client address chain. `HTTP_X_REAL_IP` (nginx single-address header) also works with depth `1`. |
 
 ---
 
@@ -265,8 +267,11 @@ authenticated polls, race safety, token signing, the template tags, the full
 HTTP view flow, anonymous cookie flags, CSP headers + nonce, frame
 restrictions, freeze authorization (IDOR), the N+1 query-count invariant, the
 throttle, counter integrity (user-deletion survival, `recount` repair, admin
-locks, the `recount_poll` command), the per-IP ballot cap, and a regression
-guard against leaking template comments into rendered results HTML.
+locks, the `recount_poll` command), the per-IP ballot cap, regression guards
+for voting-mode-aware `has_voted()` (anonymous voters are recognised by token
+even when signed in) and trusted-proxy client-IP resolution (spoof attempts,
+short/garbage chains fall back to `REMOTE_ADDR`), and a regression guard
+against leaking template comments into rendered results HTML.
 
 ### PostgreSQL
 
@@ -308,15 +313,27 @@ Postgres path above. MySQL is **not** a verified production backend.
    `DJANGO_DB_*` at PostgreSQL.
 3. **Cache.** Set `DJANGO_CACHE_BACKEND` to a shared backend (Redis/memcached)
    so the vote-attempt throttle is consistent across workers.
-4. **Static files.** `python manage.py collectstatic` and serve `STATIC_ROOT`
+4. **Reverse proxy.** Configure your proxy to pass the client address
+   (`X-Forwarded-For` + `X-Real-IP` in nginx; most load balancers set
+   `X-Forwarded-For` by default), then tell Django how many trusted proxies
+   sit in front of it: `DJANGO_TRUSTED_PROXY_DEPTH=1` for a single nginx /
+   Caddy / cloud-LB hop (use `2` for a CDN in front of your LB). Without
+   this, `REMOTE_ADDR` is the proxy's address and every visitor shares one
+   IP, so the per-IP throttle and anonymous-ballot cap lump all visitors
+   together — or trip for an entire office NAT. The client address is read
+   from the entry `depth` places from the right of the chain, which a client
+   cannot forge; anything missing or malformed falls back to `REMOTE_ADDR`.
+   Count only proxies you control — a depth higher than the real chain
+   would trust client-injected entries.
+5. **Static files.** `python manage.py collectstatic` and serve `STATIC_ROOT`
    from your web server / CDN.
-5. **WSGI/ASGI server.** Run under `gunicorn` (or `uvicorn`/`daphne` if you add
+6. **WSGI/ASGI server.** Run under `gunicorn` (or `uvicorn`/`daphne` if you add
    ASGI): `gunicorn config.wsgi:application`.
-6. **Tailwind.** Replace the Play CDN with a locally built `tailwind.css`
+7. **Tailwind.** Replace the Play CDN with a locally built `tailwind.css`
    (the CDN injects inline `<style>` at runtime, which is why `style-src` keeps
    `'unsafe-inline'` in dev). With a built stylesheet you can drop
    `'unsafe-inline'` from `CSP_STYLE_SRC` entirely.
-7. **Verify.** `python manage.py check --deploy` reports **0 issues** when run
+8. **Verify.** `python manage.py check --deploy` reports **0 issues** when run
    with a strong key and `DEBUG=False`.
 
 ---
@@ -355,7 +372,11 @@ Postgres path above. MySQL is **not** a verified production backend.
   common-password, all-numeric) server-side before any account is created.
 - **Throttle.** A per-IP+poll vote-attempt limiter (Django cache) brakes
   scripted abuse of the vote endpoint. It is an abuse brake, not a security
-  boundary.
+  boundary. The client address comes from `polls.throttling.client_ip()`:
+  `REMOTE_ADDR` (unspoofable) unless `DJANGO_TRUSTED_PROXY_DEPTH` is set,
+  in which case only the chain entries trusted proxies appended are
+  consulted, with a fail-closed `REMOTE_ADDR` fallback — client-supplied
+  `X-Forwarded-For` entries are never trusted on a direct connection.
 - **Per-IP ballot cap.** Successful anonymous ballots from a single IP on one
   poll are capped at `ANON_IP_BALLOT_LIMIT_PER_DAY` (default 3) per rolling 24h
   window, enforced inside `cast_vote()`. This closes the cookie-less bypass
