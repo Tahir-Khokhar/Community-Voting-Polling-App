@@ -273,4 +273,17 @@ POLL_SETTINGS = {
     # rolling 24h window (enforced in Poll.cast_vote). Closes the cookie-less
     # bypass where each request mints a fresh token and records a ballot.
     "ANON_IP_BALLOT_LIMIT_PER_DAY": 3,
+    # Client-IP resolution behind a reverse proxy (throttle + per-IP ballot
+    # cap; see polls/throttling.client_ip). The default trusts only
+    # REMOTE_ADDR — correct for direct exposure and the dev server, and it
+    # means a client-supplied X-Forwarded-For can never influence the result.
+    # Behind N trusted proxies (browser -> Cloudflare -> nginx -> Django sets
+    # N=2), set TRUSTED_PROXY_COUNT to N: the client address is then taken as
+    # the entry N places from the RIGHT of TRUSTED_PROXY_HEADER (the value
+    # your outermost trusted proxy appended). Entries further left are
+    # client-supplied and spoofable, so the count MUST match the real proxy
+    # chain; TRUSTED_PROXY_HEADER names the META key to consult (the Django
+    # META form of the header, e.g. "HTTP_X_REAL_IP").
+    "TRUSTED_PROXY_COUNT": 0,
+    "TRUSTED_PROXY_HEADER": "HTTP_X_FORWARDED_FOR",
 }

@@ -106,11 +106,32 @@ class Poll(models.Model):
         return user is not None and (user.is_superuser or user == self.created_by)
 
     def has_voted(self, user, voter_token) -> bool:
-        """Has this user/token already cast a ballot on this poll?"""
+        """
+        Has this visitor already cast a ballot on this poll?
+
+        Identity follows the poll's voting mode (review must-fix). On an
+        *anonymous* poll the ballot is identified by the signed browser
+        token: ballots are stored with ``user=None`` (or alongside the user
+        only as an anti-abuse fallback), so a visitor who voted signed-out
+        and returns signed-in was previously missed — the user-first lookup
+        found no ballot, the vote form was re-rendered, and the resubmit was
+        rejected by the ``unique_ballot_per_token`` database constraint. The
+        token is therefore checked first regardless of login state, with the
+        account lookup kept as a second chance for ballots that do carry a
+        user (signed-in votes, historical rows). On an *authenticated* poll
+        the ballot is tied to the account, so the user lookup decides.
+        """
+        if not self.requires_auth:
+            # Anonymous poll: the signed voter token is the identity.
+            if voter_token and self.ballots.filter(voter_token=voter_token).exists():
+                return True
+            # Fallback for ballots that also carry an account (a signed-in
+            # voter whose cookie was lost should still be recognised).
+            return user is not None and user.is_authenticated and self.ballots.filter(
+                user=user
+            ).exists()
         if user is not None and user.is_authenticated:
             return self.ballots.filter(user=user).exists()
-        if voter_token:
-            return self.ballots.filter(voter_token=voter_token).exists()
         return False
 
     # --- Aggregate counts -------------------------------------------------
