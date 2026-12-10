@@ -78,6 +78,54 @@ class ChoiceInline(ChoiceEditGuardMixin, admin.TabularInline):
         return 0 if self._is_locked(obj) else self.extra
 
 
+class PollAdminForm(forms.ModelForm):
+    """
+    Second line of defence for the Poll admin's post-vote locks.
+
+    ``PollAdmin.get_readonly_fields`` makes ``poll_type`` / ``voting_mode``
+    read-only once a poll has ballots, and Django then excludes those fields
+    from the submitted form entirely — a browser cannot change them. This
+    form-level guard covers the day a refactor re-exposes the fields (or a
+    script writes through a bare ``PollAdminForm``): an explicit flip of
+    either rule-defining field on a poll that already has ballots fails
+    validation with a clear message instead of silently rewriting the rules
+    the recorded ballots were cast under.
+    """
+
+    class Meta:
+        model = Poll
+        fields = "__all__"
+
+    def clean(self):
+        cleaned = super().clean()
+        if self.instance.pk is None:
+            return cleaned  # add page — no ballots can exist yet
+        # Fetch the persisted values: ``self.instance`` already carries the
+        # form's submitted data, so it is not a trustworthy "old" copy.
+        stored = Poll.objects.get(pk=self.instance.pk)
+        if stored.total_ballots() == 0:
+            return cleaned  # not locked yet — both fields stay editable
+        if cleaned.get("poll_type") and cleaned["poll_type"] != stored.poll_type:
+            self.add_error(
+                "poll_type",
+                forms.ValidationError(
+                    "This poll already has ballots — the scoring model "
+                    "(poll_type) is baked into them and can no longer change."
+                ),
+            )
+        if cleaned.get("voting_mode") and cleaned["voting_mode"] != stored.voting_mode:
+            self.add_error(
+                "voting_mode",
+                forms.ValidationError(
+                    "This poll already has ballots — the voter identity rule "
+                    "(voting_mode) can no longer change. Switching between "
+                    "anonymous and authenticated changes how repeat voters "
+                    "are identified and could hand someone a second ballot."
+                ),
+            )
+        return cleaned
+
+
 @admin.register(Poll)
 class PollAdmin(admin.ModelAdmin):
     list_display = ("title", "slug", "poll_type", "voting_mode", "total_ballots", "is_expired", "results_frozen")
@@ -85,13 +133,19 @@ class PollAdmin(admin.ModelAdmin):
     search_fields = ("title", "slug", "description")
     readonly_fields = ("slug", "created_at")
     inlines = [ChoiceInline]
+    form = PollAdminForm
 
     def get_readonly_fields(self, request, obj=None):
         readonly = super().get_readonly_fields(request, obj)
         if obj is not None and obj.total_ballots() > 0:
-            # The scoring model is baked into recorded ballots — switching a
-            # voted poll between single and ranked would corrupt the results.
-            return readonly + ("poll_type",)
+            # Both rule-defining fields freeze with the first ballot:
+            #   * poll_type — the scoring model (single vs. Borda) is baked
+            #     into recorded ballots; flipping it corrupts the results.
+            #   * voting_mode — the repeat-voter identity rule; flipping a
+            #     voted poll between anonymous and authenticated changes how
+            #     "already voted" is resolved and can hand the same person
+            #     a second ballot under the new mode.
+            return readonly + ("poll_type", "voting_mode")
         return readonly
 
 

@@ -45,6 +45,15 @@
       </div>
     </div>
     <p class="text-xs text-ink-400">{{ form.expires_at.help_text }}</p>
+    {# The mode's own caveat, shown where the choice is made (review follow-up). #}
+    <p class="text-xs text-ink-400">{{ form.voting_mode.help_text }}</p>
+    <div id="anon-mode-warning"
+         class="hidden rounded-lg border border-amber-400/30 bg-amber-500/10 text-amber-300 px-3 py-2 text-sm">
+      <span class="font-medium">Heads-up:</span> anonymous voting is one vote
+      per browser, not per person — clearing cookies or browser storage lets
+      the same device vote again. Use Authenticated voting when one vote per
+      person matters.
+    </div>
   </div>
 
   {# --- Choices formset --- #}
@@ -118,6 +127,20 @@
   });
 
   renumber();
+})();
+</script>
+
+<script nonce="{{ csp_nonce }}">
+{# Show the anonymous-mode caveat box exactly while "Anonymous" is selected. #}
+(function () {
+  const modeSelect = document.querySelector('select[name="voting_mode"]');
+  const warning = document.getElementById('anon-mode-warning');
+  if (!modeSelect || !warning) return;
+  function sync() {
+    warning.classList.toggle('hidden', modeSelect.value !== 'anonymous');
+  }
+  modeSelect.addEventListener('change', sync);
+  sync();
 })();
 </script>
 {% endblock %}

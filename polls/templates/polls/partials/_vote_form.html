@@ -1,6 +1,18 @@
 {% load poll_extras %}
 {# Vote form partial — swapped into #poll-interactive. #}
 <div id="poll-interactive" class="space-y-4">
+  {% if not poll.requires_auth %}
+    {# Review follow-up: the per-browser caveat must be visible to the people
+       it affects — the voters — not only in the README. Authenticated polls
+       enforce one vote per account and need no caveat here. #}
+    <div class="rounded-md border border-amber-200 bg-amber-50 text-amber-800 px-3 py-2 text-xs leading-relaxed">
+      <span class="font-medium">Anonymous voting:</span> one vote per browser —
+      your ballot is tied to a signed cookie in this browser. Clearing cookies
+      or browser storage allows another vote from this device. Polls that must
+      be one vote per person use authenticated voting.
+    </div>
+  {% endif %}
+
   {% if error %}
     <div class="rounded-md border border-red-200 bg-red-50 text-red-700 px-3 py-2 text-sm">
       {{ error }}

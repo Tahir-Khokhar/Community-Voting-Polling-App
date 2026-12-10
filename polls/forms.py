@@ -37,6 +37,18 @@ class PollCreateForm(forms.ModelForm):
             ),
         }
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # The anonymous-voting limitation must be visible where the mode is
+        # chosen, not only in the README (review follow-up): anonymous mode
+        # enforces one vote per *browser*, not per person.
+        self.fields["voting_mode"].help_text = (
+            "Anonymous = one vote per browser: the ballot is tied to a signed "
+            "cookie, so clearing cookies or browser storage allows another "
+            "vote from the same device (a per-IP cap applies as an abuse brake "
+            "only). Choose Authenticated when one vote per account is required."
+        )
+
     def clean_expires_at(self):
         value = self.cleaned_data.get("expires_at")
         if value and value <= timezone.now():
