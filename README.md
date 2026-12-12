@@ -199,18 +199,23 @@ variables in your shell, your process manager, or your container environment.
 Defaults are dev-friendly, but the app **fails safe in production**: `DEBUG`
 defaults to `False`, and without `DJANGO_SECRET_KEY` while `DEBUG` is off the
 server **refuses to start** (password-reset and voter tokens are signed with
-that key — a committed fallback would be forgeable). Summary:
+that key — a committed fallback would be forgeable). The same fail-fast
+standard covers the database, cache and email backend: with `DEBUG` off the
+app refuses to boot unless PostgreSQL is explicitly configured, a shared
+(non-process-local) cache is selected, and an email backend is set — so a
+deployment can never silently run on SQLite, per-worker throttle counters, or
+console-only password-reset mail. Summary:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DJANGO_SECRET_KEY` | dev fallback while `DEBUG=True`; **required when `DEBUG` is off** | ≥50 chars, high-entropy. Server refuses to start without it in production. |
 | `DJANGO_DEBUG` | `False` | Set `True` for local dev. `False` (default) enables HSTS, HTTPS redirect, Secure cookies. |
 | `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,0.0.0.0` | Comma-separated; avoid `*`. |
-| `DJANGO_DB_ENGINE` | unset → SQLite | Set to `django.db.backends.postgresql` for prod. |
+| `DJANGO_DB_ENGINE` | unset → SQLite (dev only) | **Required in production** — startup is refused without it. Set to `django.db.backends.postgresql` for prod. |
 | `DJANGO_DB_NAME/USER/PASSWORD/HOST/PORT` | — | PostgreSQL credentials. |
-| `DJANGO_CACHE_BACKEND` | `LocMemCache` | Shared backend (Redis/memcached) for the throttle in prod. |
+| `DJANGO_CACHE_BACKEND` | `LocMemCache` (dev only) | **Required in production** — startup is refused with a process-local cache. Shared backend (Redis/memcached) for the throttle. |
 | `DJANGO_CACHE_LOCATION` | `polls-throttle-v1` | Cache address. |
-| `DJANGO_EMAIL_BACKEND` | console | `...smtp.EmailBackend` for prod password-reset. |
+| `DJANGO_EMAIL_BACKEND` | console (dev only) | **Required in production** — startup is refused without an explicit choice. `...smtp.EmailBackend` for password-reset mail. |
 | `DJANGO_EMAIL_HOST/PORT/USER/PASSWORD/USE_TLS` | — | SMTP config. |
 | `DJANGO_DEFAULT_FROM_EMAIL` | `noreply@localhost` | From address. |
 | `DJANGO_TRUSTED_PROXY_DEPTH` | `0` | Number of trusted reverse proxies in front of Django. `0` (default) trusts only `REMOTE_ADDR` — correct for direct connections / dev. Set to your proxy count in production (e.g. `1` behind nginx). |
@@ -255,7 +260,9 @@ secure cookies and HTTPS redirect switch on, and seeding is refused.
 
 ## Testing
 
-The suite lives in `polls/tests.py`.
+The suite lives in `polls/tests.py` (core) and `polls/test_config_guards.py`
+(production-configuration-guard and static-asset-URL regressions); both are
+discovered by `manage.py test polls`.
 
 ```bash
 python manage.py test polls        # run everything against SQLite
@@ -270,7 +277,9 @@ throttle, counter integrity (user-deletion survival, `recount` repair, admin
 locks, the `recount_poll` command), the per-IP ballot cap, regression guards
 for voting-mode-aware `has_voted()` (anonymous voters are recognised by token
 even when signed in) and trusted-proxy client-IP resolution (spoof attempts,
-short/garbage chains fall back to `REMOTE_ADDR`), and a regression guard
+short/garbage chains fall back to `REMOTE_ADDR`), the production configuration
+guard (`_production_config_problems`: SQLite/cache/email branches), and
+server-absolute static asset URLs on nested routes, plus a regression guard
 against leaking template comments into rendered results HTML.
 
 ### PostgreSQL
@@ -302,17 +311,29 @@ Postgres path above. MySQL is **not** a verified production backend.
 1. **Environment.** Set a strong `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS`
    to the real hostnames. `DEBUG` defaults to `False` — with it off, the app
    enables HSTS (30 days), HTTPS redirect, Secure session / CSRF / voter
-   cookies, content-type nosniff, and the strict referrer policy automatically,
-   and it **refuses to start** if `DJANGO_SECRET_KEY` is missing, so a deploy
-   that forgot a variable fails safe instead of running with debug pages and a
-   forgeable signing key.
+   cookies, content-type nosniff, and the strict referrer policy automatically.
+   A deploy that forgot a variable fails safe instead of degrading silently:
+   the server **refuses to start** when `DJANGO_SECRET_KEY` is missing, when
+   the database is not explicitly PostgreSQL, when the cache is process-local,
+   or when no email backend is configured — each error lists the exact env
+   variables to set.
 2. **Database.** Install the PostgreSQL driver first: `pip install
    psycopg[binary]`. It is deliberately not in `requirements.txt`, which
    targets the zero-config SQLite dev setup — skipping this step makes
    `migrate` fail with "Error loading psycopg module". Then point
-   `DJANGO_DB_*` at PostgreSQL.
-3. **Cache.** Set `DJANGO_CACHE_BACKEND` to a shared backend (Redis/memcached)
-   so the vote-attempt throttle is consistent across workers.
+   `DJANGO_DB_*` at PostgreSQL. The startup guard enforces this step: with
+   `DEBUG` off, an unset `DJANGO_DB_ENGINE` (SQLite fallback) or a
+   non-PostgreSQL engine aborts boot with the fix in the message. SQLite
+   is dev-only: it loses data on restart in ephemeral containers and fails
+   under concurrent writes.
+3. **Cache.** Set `DJANGO_CACHE_BACKEND` to a shared backend so the
+   vote-attempt throttle is consistent across workers — e.g.
+   `django_redis.cache.RedisCache` (`pip install django-redis`) with
+   `DJANGO_CACHE_LOCATION=redis://host:6379/1`, or
+   `django.core.cache.backends.memcached.PyMemcacheCache` (`pip install
+   pymemcache`) with `DJANGO_CACHE_LOCATION=host:11211`. The startup guard
+   refuses to boot with `LocMemCache` when `DEBUG` is off: each worker would
+   keep a separate counter and the per-IP brake would under-count.
 4. **Reverse proxy.** Configure your proxy to pass the client address
    (`X-Forwarded-For` + `X-Real-IP` in nginx; most load balancers set
    `X-Forwarded-For` by default), then tell Django how many trusted proxies
@@ -353,7 +374,14 @@ Postgres path above. MySQL is **not** a verified production backend.
   with `django.core.signing.TimestampSigner` (`SECRET_KEY`-keyed, with a
   `max_age`). The cookie is HttpOnly, SameSite=Lax, and Secure in production.
   Its lifetime is capped at the token's `max_age` so the cookie can never
-  outlive the signed token inside it.
+  outlive the signed token inside it. Tokens expire after 7 days
+  (`ANON_TOKEN_MAX_AGE`): this is deliberate *time-limited browser identity*,
+  not proof of personhood — after expiry a returning visitor is minted a
+  fresh token and may vote again on a long-running poll. Where a strict
+  one-vote-per-person guarantee is required, use the authenticated voting
+  mode (identity = account, enforced by the database constraint). The
+  limitation is surfaced where voters see it: the create-poll help text and
+  the notice above every anonymous vote form.
 - **Cookie flags.** Voter cookie: HttpOnly, SameSite=Lax, Secure when
   `DEBUG=False`. Session and CSRF cookies are Secure when `DEBUG=False`.
 - **CSP.** A strict baseline (`default-src 'self'`, `frame-ancestors 'none'`,
