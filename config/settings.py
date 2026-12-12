@@ -31,10 +31,13 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "False").lower() in ("true", "1", "yes")
 # tokens and anonymous voter tokens are signed with SECRET_KEY, so production
 # (DEBUG off) refuses to start without a real DJANGO_SECRET_KEY in the
 # environment — a publicly committed fallback would let anyone forge them.
-# Test runs ("manage.py test") get an ephemeral key so signing-based tests pass.
-# A test run ("manage.py test") gets an ephemeral signing key and must not
-# inherit the production transport-security block below — the test client
-# speaks plain HTTP and every request would otherwise 301 to https://.
+#
+# A test run ("manage.py test") instead gets an ephemeral signing key and must
+# not inherit the production transport-security block below — the test client
+# speaks plain HTTP and every request would otherwise 301 to https://. The same
+# IS_TEST_RUN flag exempts the production configuration guard (database /
+# cache / email) near the bottom of this file, so ``manage.py test`` keeps
+# running on the zero-config SQLite/LocMem dev setup.
 IS_TEST_RUN = "test" in sys.argv
 
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "")
@@ -196,7 +199,10 @@ DEFAULT_FROM_EMAIL = os.environ.get("DJANGO_DEFAULT_FROM_EMAIL", "noreply@localh
 # Used by the vote-attempt throttle (see polls/throttling.py). In production
 # set DJANGO_CACHE_BACKEND to a shared backend (memcached or Redis) and
 # DJANGO_CACHE_LOCATION to its address, so the throttle counter is consistent
-# across workers. LocMemCache (the default) is per-process and dev-only.
+# across workers. LocMemCache (the default) is per-process and dev-only — the
+# production configuration guard below refuses to start with it when DEBUG is
+# off, because each gunicorn/uwsgi worker would keep a separate counter and
+# the per-IP brake would silently under-count.
 CACHES = {
     "default": {
         "BACKEND": os.environ.get(
@@ -206,6 +212,82 @@ CACHES = {
         "LOCATION": os.environ.get("DJANGO_CACHE_LOCATION", "polls-throttle-v1"),
     }
 }
+
+
+def _production_config_problems(*, db_engine, cache_backend, email_backend_set):
+    """
+    Return the reasons this deployment is not production-safe, one human-
+    readable string each; an empty list means every component that would
+    otherwise *silently* degrade (database, throttle cache, password-reset
+    mail) has been configured explicitly. A pure function of its arguments so
+    tests can exercise each branch without reloading this module.
+
+    Philosophy: DEBUG already defaults to False so a deploy that forgets
+    DJANGO_DEBUG fails SAFE. The same fail-loud standard applies here — a
+    deployment that looks healthy must not be quietly running on SQLite,
+    per-worker caches, or a console-email backend.
+    """
+    problems = []
+
+    if "postgresql" not in db_engine:
+        problems.append(
+            "DATABASE: %s. Production requires PostgreSQL — the only backend "
+            "whose migrations, partial unique constraints and "
+            "select_for_update() row locks the app is designed and tested "
+            "against (see README). Set DJANGO_DB_ENGINE=django.db.backends.postgresql "
+            "plus DJANGO_DB_NAME, DJANGO_DB_USER, DJANGO_DB_PASSWORD, "
+            "DJANGO_DB_HOST and DJANGO_DB_PORT." % (
+                "DJANGO_DB_ENGINE is unset, so the app would silently fall "
+                "back to the local SQLite file db.sqlite3 — data is lost on "
+                "container restart (ephemeral filesystems) and concurrent "
+                "writes serialize or fail"
+                if "sqlite" in db_engine
+                else "'%s' is not a supported production backend" % db_engine
+            )
+        )
+
+    if "locmem" in cache_backend or "dummy" in cache_backend:
+        problems.append(
+            "CACHE: %s is process-local. With multiple workers each worker "
+            "keeps its own vote-attempt counter and the per-IP throttle "
+            "under-counts by a factor of the worker count. Set "
+            "DJANGO_CACHE_BACKEND to a shared backend, e.g. "
+            "django_redis.cache.RedisCache with DJANGO_CACHE_LOCATION=redis://... "
+            "or django.core.cache.backends.memcached.PyMemcacheCache with "
+            "DJANGO_CACHE_LOCATION=host:11211." % cache_backend
+        )
+
+    if not email_backend_set:
+        problems.append(
+            "EMAIL: DJANGO_EMAIL_BACKEND is unset, so password-reset mail "
+            "would silently be written to the server console and never "
+            "delivered. Set DJANGO_EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend "
+            "plus DJANGO_EMAIL_HOST/PORT/USER/PASSWORD/USE_TLS — or, to "
+            "acknowledge a mail-less deployment on purpose, set "
+            "DJANGO_EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend "
+            "explicitly."
+        )
+
+    return problems
+
+
+# Fail startup in production rather than degrading silently: a deployment with
+# DEBUG off (the failsafe default) must not come up on SQLite, on a per-worker
+# cache, or without an explicit email decision. Test runs and local dev
+# (DJANGO_DEBUG=True) are exempt.
+if not DEBUG and not IS_TEST_RUN:
+    _PRODUCTION_PROBLEMS = _production_config_problems(
+        db_engine=DATABASES["default"]["ENGINE"],
+        cache_backend=CACHES["default"]["BACKEND"],
+        email_backend_set=bool(os.environ.get("DJANGO_EMAIL_BACKEND")),
+    )
+    if _PRODUCTION_PROBLEMS:
+        raise ImproperlyConfigured(
+            "Refusing to start: production configuration is incomplete "
+            "(DEBUG is off). Fix the following — or run local development "
+            "with DJANGO_DEBUG=True:\n  - "
+            + "\n  - ".join(_PRODUCTION_PROBLEMS)
+        )
 
 
 # --- Password validation --------------------------------------------------
@@ -228,11 +310,17 @@ USE_TZ = True
 
 
 # --- Static & media files -------------------------------------------------
-STATIC_URL = "static/"
+# Both URLs MUST be server-absolute (leading slash). With a relative value,
+# ``{% static 'css/premium3d.css' %}`` emits ``static/css/premium3d.css``,
+# which the browser resolves against the CURRENT page URL — on /<slug:slug>/
+# that becomes /<slug>/static/css/... and every stylesheet/script on a poll
+# page 404s. The leading slash pins them to /static/ (and /media/) whatever
+# the route depth.
+STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
-MEDIA_URL = "media/"
+MEDIA_URL = "/media/"
 MEDIA_ROOT = BASE_DIR / "media"
 
 
@@ -280,7 +368,15 @@ CSP_FORM_ACTION = ("'self'",)
 POLL_SETTINGS = {
     # Live-update polling interval for the HTMX results partial (seconds).
     "HTMX_POLL_INTERVAL_SECONDS": 3,
-    # Token max age for anonymous voting signatures (seconds). 7 days.
+    # Token max age for anonymous voting signatures (seconds; 7 days). The
+    # signature is timestamped: after this window it no longer verifies, the
+    # voter cookie (capped at the same lifetime below) has expired with it,
+    # and a returning visitor is treated as a brand-new browser — meaning they
+    # CAN vote again on a long-running poll. That is the intended model:
+    # anonymous voting is time-limited browser identity, not proof of
+    # personhood (documented in polls/signing.py, the create-poll help text,
+    # the on-page notice and the README). For a strict one-vote-per-person
+    # guarantee, use the authenticated voting mode.
     "ANON_TOKEN_MAX_AGE": 60 * 60 * 24 * 7,
     # Random ID length embedded in the anonymous token.
     "ANON_TOKEN_ID_LENGTH": 16,
