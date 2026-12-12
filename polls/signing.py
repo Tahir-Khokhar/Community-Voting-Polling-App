@@ -17,6 +17,18 @@ How it works
 
 The token is *not* a session id and carries no personal data: it is just
 ``{poll_id}:{random_id}`` signed and base64-encoded.
+
+Token lifetime (7 days, by design)
+----------------------------------
+``TimestampSigner`` stamps every token, and ``verify_voter_token`` rejects
+signatures older than ``POLL_SETTINGS["ANON_TOKEN_MAX_AGE"]`` (7 days). The
+voter cookie is capped at the same lifetime (``ANON_COOKIE_MAX_AGE``), so the
+cookie never outlives the token inside it. After expiry a returning visitor
+verifies as ``None`` and is minted a fresh token — i.e. they can vote again on
+a long-running poll. That is the intended trade-off: anonymous voting provides
+*time-limited browser identity*, not proof of personhood. Where a strict
+one-vote-per-person guarantee is required, use the authenticated voting mode
+(identity = account, enforced by the database's unique constraint per user).
 """
 
 from __future__ import annotations

@@ -45,8 +45,10 @@ class PollCreateForm(forms.ModelForm):
         self.fields["voting_mode"].help_text = (
             "Anonymous = one vote per browser: the ballot is tied to a signed "
             "cookie, so clearing cookies or browser storage allows another "
-            "vote from the same device (a per-IP cap applies as an abuse brake "
-            "only). Choose Authenticated when one vote per account is required."
+            "vote from the same device, and the identity expires after 7 days "
+            "(a returning visitor may vote again; a per-IP cap applies as an "
+            "abuse brake only). Choose Authenticated when one vote per "
+            "account is required."
         )
 
     def clean_expires_at(self):
