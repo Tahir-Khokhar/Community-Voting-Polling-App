@@ -1,30 +1,23 @@
 """
 Models for the Community Voting & Polling App.
-
-Design notes
-------------
-A *Poll* has many *Choices*. A *Ballot* represents one voter's submission on
-a poll (either an authenticated user or an anonymous token). A *Vote* is one
-ranked row inside a ballot — for single-choice polls there is exactly one
-Vote per ballot; for ranked polls there is one Vote per choice with a rank.
-
-Denormalised counters (``Choice.vote_count`` and ``Choice.borda_score``) are
-updated inside the same transaction that inserts the ballot, guarded by
-``select_for_update()`` on the affected ``Choice`` rows. On SQLite this is a
-no-op (the database-level write lock already serialises writers), but the
-code is portable and correct on PostgreSQL / MySQL where row-level locking
-actually fires.
 """
 
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
 from django.db.models import CheckConstraint, Count, Q, Sum, UniqueConstraint
 from django.db.models.functions import Lower
 from django.utils import timezone
+from django.utils.text import slugify
 
-from autoslug import AutoSlugField
+# Fallback for the per-IP anonymous-ballot cap, used when the project does
+# not define settings.POLL_SETTINGS (cast_vote() previously raised KeyError).
+DEFAULT_ANON_IP_BALLOT_LIMIT_PER_DAY = 20
+
+SLUG_MAX_LENGTH = 220
 
 
 class Poll(models.Model):
@@ -40,17 +33,21 @@ class Poll(models.Model):
 
     title = models.CharField(max_length=200)
     description = models.TextField(blank=True)
-    slug = AutoSlugField(
-        populate_from="title",
+    slug = models.SlugField(
+        max_length=SLUG_MAX_LENGTH,
         unique=True,
-        always_update=False,
-        help_text="Auto-generated unique URL slug.",
+        blank=True,
+        editable=False,
+        help_text="Auto-generated unique URL slug (see Poll.save).",
     )
     poll_type = models.CharField(
         max_length=10, choices=PollType.choices, default=PollType.SINGLE
     )
     voting_mode = models.CharField(
-        max_length=13, choices=VotingMode.choices, default=VotingMode.ANONYMOUS
+        # "authenticated" is 13 chars; 20 leaves headroom for future modes.
+        max_length=20,
+        choices=VotingMode.choices,
+        default=VotingMode.ANONYMOUS,
     )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -71,14 +68,33 @@ class Poll(models.Model):
     class Meta:
         ordering = ("-created_at",)
         indexes = [
-            # slug is already covered by AutoSlugField(unique=True), so we do
-            # not add a redundant index there. expires_at is used to filter
-            # active/expired polls, so it benefits from an index.
+            # slug is unique, so it is already indexed. expires_at is used to
+            # filter active/expired polls, so it benefits from an index.
             models.Index(fields=["expires_at"]),
         ]
 
     def __str__(self) -> str:
         return self.title
+
+    # --- Slug generation --------------------------------------------------
+    def save(self, *args, **kwargs):
+        # Replaces django-autoslug with always_update=False semantics: the
+        # slug is generated once, on the first save, and never rewritten.
+        if not self.slug:
+            self.slug = self._generate_unique_slug()
+            update_fields = kwargs.get("update_fields")
+            if update_fields:
+                kwargs["update_fields"] = [*update_fields, "slug"]
+        super().save(*args, **kwargs)
+
+    def _generate_unique_slug(self) -> str:
+        base = slugify(self.title)[:200] or f"poll-{uuid.uuid4().hex[:12]}"
+        slug, suffix = base, 1
+        while Poll.objects.filter(slug=slug).exclude(pk=self.pk).exists():
+            suffix += 1
+            tag = f"-{suffix}"
+            slug = f"{base[:SLUG_MAX_LENGTH - len(tag)]}{tag}"
+        return slug
 
     # --- Status helpers ---------------------------------------------------
     @property
@@ -109,26 +125,29 @@ class Poll(models.Model):
         """
         Has this visitor already cast a ballot on this poll?
 
-        Follows the poll's *voting mode*, not the viewer's login state — the
-        branch here must mirror the uniqueness key ``cast_vote()`` actually
-        enforces for this poll:
+        Follows the poll's *voting mode* and mirrors every uniqueness key
+        ``cast_vote()`` actually enforces for this poll:
 
-        * Anonymous poll → the signed voter token is the identity (a ballot
-          may exist with ``user=NULL`` for a visitor who voted logged-out).
-          Checking the user first would wrongly report "not voted" and
-          re-render the vote form to someone who already voted — e.g. a
-          logged-out voter who signs in and reloads the page.
-        * Authenticated poll → the user account is the identity (anonymous
-          visitors never get a token here).
+        * Authenticated poll → the user account is the identity.
+        * Anonymous poll → the signed voter token is the primary identity,
+          but a ballot cast while logged in also stores the user, so an
+          authenticated viewer is matched by account as well. Without this
+          second check a voter could log out, obtain a fresh token, and
+          vote a second time on the same poll.
         """
         if self.requires_auth:
             return bool(
-                user is not None and user.is_authenticated
+                user is not None
+                and user.is_authenticated
                 and self.ballots.filter(user=user).exists()
             )
-        if voter_token:
-            return self.ballots.filter(voter_token=voter_token).exists()
-        return False
+        if voter_token and self.ballots.filter(voter_token=voter_token).exists():
+            return True
+        return bool(
+            user is not None
+            and user.is_authenticated
+            and self.ballots.filter(user=user).exists()
+        )
 
     # --- Aggregate counts -------------------------------------------------
     def total_ballots(self) -> int:
@@ -143,6 +162,21 @@ class Poll(models.Model):
         metric = "borda_score" if self.is_ranked else "vote_count"
         return self.choices.aggregate(total=Sum(metric))["total"] or 0
 
+    def results(self):
+        """
+        One-shot results payload: ``([(choice, percent), ...], total)`` in two
+        queries regardless of choice count. Use this for rendering percentage
+        bars instead of calling ``total_votes()`` once per choice (which is
+        N+1 queries); each percent is the choice's share of the metric sum.
+        """
+        metric = "borda_score" if self.is_ranked else "vote_count"
+        total = self.choices.aggregate(total=Sum(metric))["total"] or 0
+        pairs = []
+        for choice in self.choices.all():
+            score = choice.effective_score
+            pairs.append((choice, round(score / total * 100, 1) if total else 0.0))
+        return pairs, total
+
     def recount(self):
         """
         Recalculate the denormalised ``vote_count`` / ``borda_score`` counters
@@ -155,29 +189,40 @@ class Poll(models.Model):
         ``N - rank + 1`` points (N = the poll's *current* choice count —
         historic ballots are re-scored against today's N, which is the closest
         possible repair when choices were added after voting).
+
+        Runs inside a transaction that locks the poll row first, then the
+        choice rows — the same lock order as ``cast_vote()`` — so a concurrent
+        vote cannot interleave and have its counter updates clobbered by the
+        recomputed values saved here. On SQLite ``select_for_update()`` is a
+        no-op; on PostgreSQL / MySQL it takes real locks.
         """
-        stats = {
-            row["choice_id"]: row
-            for row in Vote.objects.filter(choice__poll=self)
-            .values("choice_id")
-            .annotate(
-                n_votes=Count("id"),
-                first_place=Count("id", filter=Q(rank=1)),
-                rank_sum=Sum("rank"),
-            )
-        }
-        n = self.choices.count()  # current N for Borda point scaling
-        for choice in self.choices.all():
-            row = stats.get(choice.id)
-            if self.is_ranked:
-                choice.vote_count = row["first_place"] if row else 0
-                choice.borda_score = (
-                    row["n_votes"] * (n + 1) - row["rank_sum"] if row else 0
+        with transaction.atomic():
+            Poll.objects.select_for_update().get(pk=self.pk)
+            choices = list(self.choices.select_for_update().order_by("order", "id"))
+            stats = {
+                row["choice_id"]: row
+                for row in Vote.objects.filter(choice__poll=self)
+                .values("choice_id")
+                .annotate(
+                    n_votes=Count("id"),
+                    first_place=Count("id", filter=Q(rank=1)),
+                    rank_sum=Sum("rank"),
                 )
-            else:
-                choice.vote_count = row["n_votes"] if row else 0
-                choice.borda_score = 0
-            choice.save(update_fields=["vote_count", "borda_score"])
+            }
+            n = len(choices)  # current N for Borda point scaling
+            for choice in choices:
+                row = stats.get(choice.id)
+                if self.is_ranked:
+                    choice.vote_count = row["first_place"] if row else 0
+                    choice.borda_score = (
+                        row["n_votes"] * (n + 1) - (row["rank_sum"] or 0)
+                        if row
+                        else 0
+                    )
+                else:
+                    choice.vote_count = row["n_votes"] if row else 0
+                    choice.borda_score = 0
+                choice.save(update_fields=["vote_count", "borda_score"])
 
     # --- Vote casting -----------------------------------------------------
     def cast_vote(self, *, user=None, voter_token=None, choice_id=None, rankings=None, client_ip=None):
@@ -186,7 +231,9 @@ class Poll(models.Model):
 
         For single-choice polls pass ``choice_id``.
         For ranked polls pass ``rankings`` — a dict mapping choice_id -> rank
-        (1 = favourite). Every choice must be ranked exactly once.
+        (1 = favourite). Every choice must be ranked exactly once. Keys and
+        ranks may be ints or numeric strings (as they arrive from a form);
+        anything else raises ``InvalidVote``.
         ``client_ip`` (optional, anonymous polls only — the view passes it for
         anonymous polls) enables the per-IP successful-ballot cap.
 
@@ -196,31 +243,35 @@ class Poll(models.Model):
         """
         from .exceptions import AlreadyVoted, InvalidVote, PollClosed, RateLimited
 
-        # --- Input validation (cheap reads; no state guarantees needed yet) ---
-        # Shape-check the submitted vote before acquiring any locks, so a
-        # malformed request never contends with real voters for the poll lock.
+        # --- Input shaping (cheap, no locks; no DB reads here) --------------
+        # Normalise string keys/ranks from request data into ints here so the
+        # checks inside the transaction compare like with like and a malformed
+        # request raises InvalidVote instead of ValueError/TypeError → 500.
         if self.is_ranked:
             rankings = rankings or {}
-            choice_ids = set(self.choices.values_list("id", flat=True))
-            if set(rankings.keys()) != choice_ids:
-                raise InvalidVote("You must rank every choice exactly once.")
-            ranks_given = list(rankings.values())
-            expected = list(range(1, len(choice_ids) + 1))
-            if sorted(ranks_given) != expected:
-                raise InvalidVote("Ranks must be 1..N with no gaps or duplicates.")
+            if not isinstance(rankings, dict):
+                raise InvalidVote("Rankings must be a mapping of choice IDs to ranks.")
+            try:
+                rankings = {int(k): int(v) for k, v in rankings.items()}
+            except (TypeError, ValueError):
+                raise InvalidVote(
+                    "Rankings must map choice IDs to integer ranks."
+                ) from None
         else:
             if choice_id is None:
                 raise InvalidVote("A choice is required.")
-            if not self.choices.filter(id=choice_id).exists():
-                raise InvalidVote("Invalid choice.")
-            rankings = {int(choice_id): 1}
+            try:
+                rankings = {int(choice_id): 1}
+            except (TypeError, ValueError):
+                raise InvalidVote("Invalid choice.") from None
 
-        # --- Transaction: lock the poll, re-check state, then write ---
+        # --- Transaction: lock the poll, re-check state, then write ---------
         # Locking the poll row serialises this vote against any concurrent
-        # state change (an expiry edit or a freeze toggle) so the state checks
-        # below are consistent with the writes that follow. On SQLite
-        # select_for_update() is a no-op (the DB-level write lock already
-        # serialises writers); on PostgreSQL/MySQL it takes a real row lock.
+        # state change (an expiry edit or a freeze toggle) and against other
+        # voters, so the state checks below are consistent with the writes
+        # that follow on every backend. On SQLite select_for_update() is a
+        # no-op (the DB-level write lock already serialises writers); on
+        # PostgreSQL/MySQL it takes a real row lock.
         with transaction.atomic():
             poll = Poll.objects.select_for_update().get(pk=self.pk)
 
@@ -231,9 +282,36 @@ class Poll(models.Model):
             if not poll.requires_auth and not voter_token:
                 raise InvalidVote("Missing anonymous voter token.")
 
+            # Existence / completeness checks run *inside* the lock so they
+            # see a consistent snapshot: the cheap pre-lock pass above only
+            # shapes the input, and cannot race a choice being added or
+            # deleted while we validate.
+            if poll.is_ranked:
+                choice_ids = set(poll.choices.values_list("id", flat=True))
+                if set(rankings.keys()) != choice_ids:
+                    raise InvalidVote("You must rank every choice exactly once.")
+                expected = list(range(1, len(choice_ids) + 1))
+                if sorted(rankings.values()) != expected:
+                    raise InvalidVote(
+                        "Ranks must be 1..N with no gaps or duplicates."
+                    )
+            else:
+                choice_pk = next(iter(rankings))
+                if not poll.choices.filter(id=choice_pk).exists():
+                    raise InvalidVote("Invalid choice.")
+
             # Lock the choice rows we are about to mutate.
-            choices_qs = self.choices.select_for_update().filter(id__in=rankings.keys())
+            choices_qs = poll.choices.select_for_update().filter(
+                id__in=rankings.keys()
+            )
             choices_by_id = {c.id: c for c in choices_qs}
+            # A choice can still have been deleted between the checks above
+            # and the lock actually being taken; a short mapping would KeyError
+            # below, so fail cleanly with InvalidVote instead of a 500.
+            if len(choices_by_id) != len(rankings):
+                raise InvalidVote(
+                    "One or more choices no longer exist on this poll."
+                )
 
             if poll.has_voted(user, voter_token):
                 raise AlreadyVoted("You have already voted on this poll.")
@@ -244,7 +322,9 @@ class Poll(models.Model):
             # the cookie-less bypass (a fresh token per request). An abuse
             # brake, not a security boundary — best-effort under concurrency.
             if client_ip and not poll.requires_auth:
-                limit = settings.POLL_SETTINGS["ANON_IP_BALLOT_LIMIT_PER_DAY"]
+                limit = getattr(settings, "POLL_SETTINGS", {}).get(
+                    "ANON_IP_BALLOT_LIMIT_PER_DAY", DEFAULT_ANON_IP_BALLOT_LIMIT_PER_DAY
+                )
                 window_start = timezone.now() - timedelta(days=1)
                 recent = poll.ballots.filter(
                     client_ip=client_ip, created_at__gte=window_start
@@ -255,18 +335,20 @@ class Poll(models.Model):
                         "Please try again later."
                     )
 
-            # The has_voted() check above and this insert are now both inside
-            # the poll-locked transaction, so the normal flow is race-free.
-            # The unique_ballot_per_user / unique_ballot_per_token constraint
-            # is still the hard database-level guard: if two first-votes on the
-            # same token/user ever both reach the insert (e.g. via separate
-            # connections that did not share the poll lock), the second trips
-            # the constraint and we translate IntegrityError into AlreadyVoted
-            # rather than surfacing a 500.
+            # The has_voted() check above and this insert are both inside the
+            # poll-locked transaction, so the normal flow is race-free on every
+            # backend. On PostgreSQL/SQLite the unique_ballot_per_user /
+            # unique_ballot_per_token constraints are additionally the hard
+            # database-level guard; on MySQL/MariaDB they are skipped (partial
+            # constraints are unsupported), and the poll lock + has_voted()
+            # re-check are the only guard — which holds as long as all writes
+            # go through cast_vote(). If two first-votes ever both reach the
+            # insert, the second trips the constraint and we translate
+            # IntegrityError into AlreadyVoted rather than surfacing a 500.
             try:
                 with transaction.atomic():
                     ballot = Ballot.objects.create(
-                        poll=self,
+                        poll=poll,
                         user=user if (user is not None and user.is_authenticated) else None,
                         # CharField is NOT NULL — use "" not None for authenticated polls.
                         voter_token=voter_token if (voter_token and not poll.requires_auth) else "",
@@ -275,11 +357,11 @@ class Poll(models.Model):
             except IntegrityError as exc:
                 raise AlreadyVoted("You have already voted on this poll.") from exc
 
-            for choice_id, rank in rankings.items():
-                choice = choices_by_id[choice_id]
+            n = len(choices_by_id)
+            for choice_pk, rank in rankings.items():
+                choice = choices_by_id[choice_pk]
                 if poll.is_ranked:
                     # Borda: rank 1 -> N points, rank N -> 1 point.
-                    n = len(choices_by_id)
                     points = max(1, n - rank + 1)
                     choice.borda_score += points
                     if rank == 1:
@@ -289,8 +371,12 @@ class Poll(models.Model):
                 choice.save(update_fields=["vote_count", "borda_score"])
 
             vote_rows = [
-                Vote(ballot=ballot, choice=choices_by_id[cid], rank=r if poll.is_ranked else None)
-                for cid, r in rankings.items()
+                Vote(
+                    ballot=ballot,
+                    choice=choices_by_id[choice_pk],
+                    rank=rank if poll.is_ranked else None,
+                )
+                for choice_pk, rank in rankings.items()
             ]
             Vote.objects.bulk_create(vote_rows)
 
@@ -314,13 +400,34 @@ class Choice(models.Model):
         ordering = ("order", "id")
         constraints = [
             # Case-insensitive uniqueness of choice text within a poll, so
-            # "Yes" and "yes" cannot both be created (the previous exact-case
-            # constraint treated them as distinct options).
+            # "Yes" and "yes" cannot both be created (an exact-case constraint
+            # would treat them as distinct options). Enforced on PostgreSQL,
+            # SQLite and MySQL 8.0.13+; ignored on MariaDB — Choice.clean()
+            # below is the portable backstop.
             UniqueConstraint(Lower("text"), "poll", name="unique_choice_text_per_poll_ci"),
         ]
 
     def __str__(self) -> str:
         return self.text
+
+    def clean(self):
+        """
+        Portable backstop for ``unique_choice_text_per_poll_ci``: that
+        functional constraint is ignored on MariaDB, and SQLite's LOWER()
+        only folds ASCII, so also reject case-variant duplicates at the
+        application layer. Runs for ModelForm / admin validation (anything
+        that calls ``full_clean()``).
+        """
+        super().clean()
+        if self.poll_id and self.text:
+            duplicate = Choice.objects.filter(
+                poll_id=self.poll_id, text__iexact=self.text
+            ).exclude(pk=self.pk)
+            if duplicate.exists():
+                raise ValidationError(
+                    {"text": "A choice with this text already exists on this poll."},
+                    code="duplicate_choice",
+                )
 
     @property
     def effective_score(self) -> int:
@@ -343,10 +450,13 @@ class Ballot(models.Model):
         related_name="ballots",
     )
     voter_token = models.CharField(
-        max_length=64,
+        max_length=255,
         blank=True,
         default="",
         db_index=True,
+        # Widened from 64: a *signed* token (payload + signature) does not
+        # fit in 64 chars and would DataError on the first anonymous vote.
+        # Both a fixed 64-char hex digest and a signed string now fit.
         help_text="Signed anonymous voter identifier (see polls.signing).",
     )
     client_ip = models.GenericIPAddressField(
@@ -359,8 +469,16 @@ class Ballot(models.Model):
 
     class Meta:
         ordering = ("-created_at",)
+        indexes = [
+            # Serves the per-IP ballot cap in cast_vote() (poll + IP + rolling
+            # 24h window) as a single index scan instead of filtering the
+            # whole table by client_ip.
+            models.Index(fields=["poll", "client_ip", "created_at"]),
+        ]
         constraints = [
-            # One ballot per authenticated user per poll.
+            # One ballot per authenticated user per poll. On MySQL/MariaDB the
+            # condition is ignored (constraint not created — see module notes);
+            # cast_vote()'s poll-row lock + has_voted() re-check covers those.
             UniqueConstraint(
                 fields=["poll", "user"],
                 condition=Q(user__isnull=False),
@@ -396,7 +514,8 @@ class Vote(models.Model):
             # Rank is NULL for single-choice ballots, otherwise a 1-based
             # positive integer. Enforced at the database level as well as in
             # cast_vote() / RankedVoteForm, so a buggy write path can never
-            # store a zero or negative rank.
+            # store a zero or negative rank. The ``condition`` kwarg requires
+            # Django >= 5.1 (see module docstring).
             CheckConstraint(
                 condition=Q(rank__isnull=True) | Q(rank__gte=1),
                 name="vote_rank_null_or_positive",
