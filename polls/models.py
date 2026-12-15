@@ -129,11 +129,12 @@ class Poll(models.Model):
         ``cast_vote()`` actually enforces for this poll:
 
         * Authenticated poll → the user account is the identity.
-        * Anonymous poll → the signed voter token is the primary identity,
-          but a ballot cast while logged in also stores the user, so an
-          authenticated viewer is matched by account as well. Without this
-          second check a voter could log out, obtain a fresh token, and
-          vote a second time on the same poll.
+        * Anonymous poll → the signed voter token is the *only* identity.
+          ``cast_vote()`` never stores an account on an anonymous ballot
+          (even when the voter happens to be logged in), so there is no
+          account fallback here: an unrelated token must never inherit
+          "voted", and no ballot can ever be matched back to an account.
+          Strict one-vote-per-person is what the authenticated mode is for.
         """
         if self.requires_auth:
             return bool(
@@ -141,12 +142,8 @@ class Poll(models.Model):
                 and user.is_authenticated
                 and self.ballots.filter(user=user).exists()
             )
-        if voter_token and self.ballots.filter(voter_token=voter_token).exists():
-            return True
         return bool(
-            user is not None
-            and user.is_authenticated
-            and self.ballots.filter(user=user).exists()
+            voter_token and self.ballots.filter(voter_token=voter_token).exists()
         )
 
     # --- Aggregate counts -------------------------------------------------
@@ -236,6 +233,14 @@ class Poll(models.Model):
         anything else raises ``InvalidVote``.
         ``client_ip`` (optional, anonymous polls only — the view passes it for
         anonymous polls) enables the per-IP successful-ballot cap.
+
+        Anonymity guarantee: on an anonymous poll (``requires_auth == False``)
+        the ballot's identity is the signed voter token *alone*. ``user`` is
+        always written as ``NULL`` there, even when the request comes from a
+        logged-in account, so a ballot can never be linked back to a user in
+        the database or the Django admin. Duplicate prevention on anonymous
+        polls rests on the token (with the per-IP cap as an abuse brake);
+        ``user`` is recorded only on authenticated polls.
 
         Returns the created ``Ballot``. Raises ``PollClosed`` if the poll has
         expired, ``AlreadyVoted`` if a ballot already exists, ``InvalidVote``
@@ -349,7 +354,18 @@ class Poll(models.Model):
                 with transaction.atomic():
                     ballot = Ballot.objects.create(
                         poll=poll,
-                        user=user if (user is not None and user.is_authenticated) else None,
+                        # Anonymity guarantee: on anonymous polls the signed
+                        # voter token is the only identity — a logged-in
+                        # account is never written onto the ballot, so an
+                        # "anonymous" vote can never be linked back to a
+                        # user (not in queries, not in the admin).
+                        user=user
+                        if (
+                            poll.requires_auth
+                            and user is not None
+                            and user.is_authenticated
+                        )
+                        else None,
                         # CharField is NOT NULL — use "" not None for authenticated polls.
                         voter_token=voter_token if (voter_token and not poll.requires_auth) else "",
                         client_ip=client_ip or None,
@@ -448,6 +464,9 @@ class Ballot(models.Model):
         # cascade would leave vote_count/borda_score counting nothing.
         on_delete=models.SET_NULL,
         related_name="ballots",
+        # Populated only on authenticated polls. On anonymous polls the
+        # signed voter token is the sole identity — see cast_vote().
+        help_text="Voter account (authenticated polls only; anonymous ballots store no account).",
     )
     voter_token = models.CharField(
         max_length=255,
@@ -463,7 +482,12 @@ class Ballot(models.Model):
         null=True,
         blank=True,
         db_index=True,
-        help_text="Client IP for anonymous ballots (per-IP ballot cap; see cast_vote).",
+        help_text=(
+            "Client IP on anonymous ballots, collected solely for the per-IP "
+            "ballot cap (ANON_IP_BALLOT_LIMIT_PER_DAY). Visible only to staff "
+            "via the Django admin; kept as long as the ballot row exists "
+            "(see README: Anonymous ballot privacy)."
+        ),
     )
     created_at = models.DateTimeField(auto_now_add=True)
 

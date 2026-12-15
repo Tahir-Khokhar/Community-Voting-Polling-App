@@ -130,12 +130,18 @@ exist. `vote_count` / `borda_score` are denormalised counters maintained by
 `cast_vote()`; `Poll.recount()` can rebuild them from the `Vote` rows.
 
 ### Ballot
-One voter's submission on a poll. FK → Poll (`on_delete=CASCADE`) and
-(optionally) → User (`on_delete=SET_NULL` — deleting a user keeps their ballot
-so the stored counters stay consistent with the `Vote` rows). `voter_token`
-stores the 16-char anonymous voter id (not the full signed blob — see
+One voter's submission on a poll. FK → Poll (`on_delete=CASCADE`) and, on
+authenticated polls only, → User (`on_delete=SET_NULL` — deleting a user keeps
+their ballot so the stored counters stay consistent with the `Vote` rows).
+**Anonymous ballots never store an account**: the signed voter token is the
+sole identity there, even when the voter happens to be logged in — a
+regression test posts a logged-in vote on an anonymous poll and asserts the
+stored ballot has `user=None`, and migration `0005_anonymous_ballot_privacy`
+scrubbed any account links recorded before the fix. `voter_token` stores the
+16-char anonymous voter id (not the full signed blob — see
 [Key concepts](#key-concepts--distinctions)); `client_ip` records the voter's
-address for anonymous ballots (per-IP ballot cap). Two **partial** unique
+address for anonymous ballots (per-IP ballot cap — see
+[Security considerations](#security-considerations)). Two **partial** unique
 constraints enforce one ballot per identity:
 
 - `unique_ballot_per_user` — `unique(poll, user) where user is not null`
@@ -275,8 +281,11 @@ HTTP view flow, anonymous cookie flags, CSP headers + nonce, frame
 restrictions, freeze authorization (IDOR), the N+1 query-count invariant, the
 throttle, counter integrity (user-deletion survival, `recount` repair, admin
 locks, the `recount_poll` command), the per-IP ballot cap, regression guards
-for voting-mode-aware `has_voted()` (anonymous voters are recognised by token
-even when signed in) and trusted-proxy client-IP resolution (spoof attempts,
+for voting-mode-aware `has_voted()` (anonymous voters are recognised by token,
+never by account) and for anonymous-ballot privacy (`AnonymousBallotPrivacyTests`:
+a logged-in vote on an anonymous poll stores no account, the same token still
+blocks a second ballot, and migration `0005` scrubs legacy links), and
+trusted-proxy client-IP resolution (spoof attempts,
 short/garbage chains fall back to `REMOTE_ADDR`), the production configuration
 guard (`_production_config_problems`: SQLite/cache/email branches), and
 server-absolute static asset URLs on nested routes, plus a regression guard
@@ -410,6 +419,28 @@ Postgres path above. MySQL is **not** a verified production backend.
   window, enforced inside `cast_vote()`. This closes the cookie-less bypass
   where every request mints a fresh token and records a ballot. Authenticated
   polls are not affected.
+- **Anonymous ballot privacy.** On an anonymous poll the ballot identity is
+  the signed voter token alone: `cast_vote()` stores `user = NULL` even when
+  the request comes from a logged-in account, and the Django admin's Ballot
+  page shows only the `anon:<token>` identity for those ballots (accounts are
+  named on authenticated polls only, where the account is the deliberate
+  voting identity). A regression suite posts a signed-in vote on an anonymous
+  poll and asserts the stored ballot has no account; migration
+  `0005_anonymous_ballot_privacy` scrubbed any account links recorded under
+  the earlier behaviour. Consequently, anonymous mode trades repeat-vote
+  resistance (a voter who sheds their cookie can obtain a fresh token) for
+  unattributability — strict one-vote-per-person requires the authenticated
+  mode (see the signed-token bullet above).
+- **What is collected on anonymous polls, and who can see it.** Only two
+  auxiliary fields are stored alongside an anonymous ballot: the signed voter
+  id (random hex, no personal data) and the client address resolved by
+  `polls.throttling.client_ip()` — collected solely for the per-IP abuse cap
+  above. The IP is visible only to staff through the Django admin's Ballot
+  page, is never displayed on the public site, and is retained as long as the
+  ballot row exists; deleting the ballot (an admin action, which also recounts
+  the poll) erases it. Authenticated polls record no IP. If you operate this
+  app under a data-protection regime, state this collection in your own
+  privacy notice before accepting anonymous votes.
 - **Counter integrity.** `Ballot.user` is `SET_NULL`, so deleting a user never
   cascades their ballots (or the counters that count them) away. The admin
   makes the denormalised counters read-only, locks `poll_type` and choice

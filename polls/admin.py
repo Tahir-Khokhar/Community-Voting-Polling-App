@@ -216,12 +216,33 @@ class ChoiceAdmin(ChoiceEditGuardMixin, admin.ModelAdmin):
 
 @admin.register(Ballot)
 class BallotAdmin(admin.ModelAdmin):
-    list_display = ("poll", "user", "voter_token", "client_ip", "created_at")
+    list_display = ("poll", "voter", "voter_token", "client_ip", "created_at")
     list_filter = ("poll",)
     search_fields = ("voter_token", "user__username")
     # Ballots are immutable operational records: editing one by hand (its poll,
     # user, or token) would desync the denormalised counters from the rows.
-    readonly_fields = ("poll", "user", "voter_token", "client_ip", "created_at")
+    readonly_fields = ("poll", "voter", "voter_token", "client_ip", "created_at")
+
+    @admin.display(
+        description="Voter (account shown on authenticated polls only)",
+        ordering="user",
+    )
+    def voter(self, obj):
+        """
+        The ballot's identity, respecting the poll's voting mode.
+
+        Anonymous ballots NEVER carry an account — cast_vote() stores
+        user=None on anonymous polls (guarded by a regression test, with
+        migration 0005 scrubbing legacy rows) — so those ballots display
+        only the token-prefixed anonymous identity. Only authenticated
+        polls, where the account is the deliberate voting identity, name
+        a user.
+        """
+        if obj.user_id:
+            return obj.user
+        if obj.voter_token:
+            return f"anon:{obj.voter_token[:8]}"
+        return "anonymous"
 
     def delete_model(self, request, obj):
         poll = obj.poll
