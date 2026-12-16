@@ -59,7 +59,9 @@ signed anonymous token per browser for unauthenticated polls.
 - A strict Content Security Policy with per-request nonces for inline scripts and SRI on the HTMX CDN.
 - Race-safe vote counting: `transaction.atomic()` + `select_for_update()` on the Poll and Choice rows, plus database-level unique constraints.
 - A lightweight, dependency-free vote-attempt throttle (abuse brake) plus a
-  per-IP cap on successful anonymous ballots (3 per rolling 24h per poll).
+  per-IP cap on successful anonymous ballots (3 per rolling 24h per poll) that
+  stores only a short-lived, keyed digest of the client address — never the
+  raw IP.
 - A management command that seeds demo data idempotently.
 - An automated test suite (unit tests on SQLite + a PostgreSQL-gated concurrency test).
 
@@ -139,8 +141,9 @@ regression test posts a logged-in vote on an anonymous poll and asserts the
 stored ballot has `user=None`, and migration `0005_anonymous_ballot_privacy`
 scrubbed any account links recorded before the fix. `voter_token` stores the
 16-char anonymous voter id (not the full signed blob — see
-[Key concepts](#key-concepts--distinctions)); `client_ip` records the voter's
-address for anonymous ballots (per-IP ballot cap — see
+[Key concepts](#key-concepts--distinctions)); `client_ip_hash` stores a keyed,
+window-rotated digest of the voter's address on anonymous ballots — never the
+raw address (per-IP ballot cap — see
 [Security considerations](#security-considerations)). Two **partial** unique
 constraints enforce one ballot per identity:
 
@@ -240,8 +243,13 @@ python manage.py showmigrations   # inspect state
 Migrations are versioned and reversible. `0003` adds the `CheckConstraint` on
 `Vote.rank`; `0004` (`integrity_guards`) switches `Ballot.user` to `SET_NULL`,
 adds `Ballot.client_ip`, and replaces the exact-case choice-uniqueness
-constraint with the case-insensitive one. Never edit the database manually to
-bypass a migration.
+constraint with the case-insensitive one; `0005`
+(`anonymous_ballot_privacy`) scrubs any account recorded on anonymous-poll
+ballots; `0006` (`anonymize_ballot_client_ip`) converts the raw client
+addresses recorded by earlier versions into the keyed, window-rotated
+digest `Ballot.client_ip_hash` and drops the raw column — an irreversible
+upgrade by design (raw addresses cannot be recovered from digests). Never
+edit the database manually to bypass a migration.
 
 ---
 
@@ -284,7 +292,12 @@ locks, the `recount_poll` command), the per-IP ballot cap, regression guards
 for voting-mode-aware `has_voted()` (anonymous voters are recognised by token,
 never by account) and for anonymous-ballot privacy (`AnonymousBallotPrivacyTests`:
 a logged-in vote on an anonymous poll stores no account, the same token still
-blocks a second ballot, and migration `0005` scrubs legacy links), and
+blocks a second ballot, and migration `0005` scrubs legacy links), for client-IP
+anonymization (`AnonymousIpAnonymizationTests`: ballots store only the keyed,
+window-rotated digest — never the raw address — the digest is keyed by
+`SECRET_KEY`, rotates per 24h window, the cap still counts ballots cast in the
+previous window, and migration `0006` converts legacy raw addresses to the
+digest of their own window), and
 trusted-proxy client-IP resolution (spoof attempts,
 short/garbage chains fall back to `REMOTE_ADDR`), the production configuration
 guard (`_production_config_problems`: SQLite/cache/email branches), and
@@ -418,7 +431,11 @@ Postgres path above. MySQL is **not** a verified production backend.
   poll are capped at `ANON_IP_BALLOT_LIMIT_PER_DAY` (default 3) per rolling 24h
   window, enforced inside `cast_vote()`. This closes the cookie-less bypass
   where every request mints a fresh token and records a ballot. Authenticated
-  polls are not affected.
+  polls are not affected. The cap never stores the raw address: ballots carry
+  only a keyed, window-rotated digest of it (see the privacy bullet below),
+  and the lookup compares the current and previous digest windows — a rolling
+  24h window spans at most two, so the count stays exact across window
+  boundaries.
 - **Anonymous ballot privacy.** On an anonymous poll the ballot identity is
   the signed voter token alone: `cast_vote()` stores `user = NULL` even when
   the request comes from a logged-in account, and the Django admin's Ballot
@@ -433,14 +450,24 @@ Postgres path above. MySQL is **not** a verified production backend.
   mode (see the signed-token bullet above).
 - **What is collected on anonymous polls, and who can see it.** Only two
   auxiliary fields are stored alongside an anonymous ballot: the signed voter
-  id (random hex, no personal data) and the client address resolved by
-  `polls.throttling.client_ip()` — collected solely for the per-IP abuse cap
-  above. The IP is visible only to staff through the Django admin's Ballot
-  page, is never displayed on the public site, and is retained as long as the
-  ballot row exists; deleting the ballot (an admin action, which also recounts
-  the poll) erases it. Authenticated polls record no IP. If you operate this
-  app under a data-protection regime, state this collection in your own
-  privacy notice before accepting anonymous votes.
+  id (random hex, no personal data) and `client_ip_hash` — a digest of the
+  client address resolved by `polls.throttling.client_ip()`, collected solely
+  for the per-IP abuse cap above. The raw address is **never written to the
+  database**: the stored value is a 128-bit truncated HMAC-SHA256 whose
+  subkey is derived from `SECRET_KEY` and rotated every 24h (the cap's
+  rolling window, see `polls.throttling.anonymized_ip`). That makes it
+  non-reversible without the secret key (an unkeyed hash of an IPv4 address
+  would be worthless — the whole address space fits in a lookup table),
+  unlinkable across windows, and short-lived: a digest can only match cap
+  lookups during the window it was minted in, after which it is dead data.
+  Staff can still see the digest in the Django admin's Ballot page, but it
+  neither identifies a voter nor can it be turned back into an address; it
+  is never displayed on the public site. Migration
+  `0006_anonymize_ballot_client_ip` converted every raw address recorded by
+  earlier versions to the digest of its own window and dropped the raw
+  column. Authenticated polls record no IP at all. If you operate this app
+  under a data-protection regime, state this collection in your own privacy
+  notice before accepting anonymous votes.
 - **Counter integrity.** `Ballot.user` is `SET_NULL`, so deleting a user never
   cascades their ballots (or the counters that count them) away. The admin
   makes the denormalised counters read-only, locks `poll_type` and choice
@@ -578,7 +605,9 @@ Community-Voting-Polling-App/
 │   ├── management/commands/seed_polls.py    # demo data (DEBUG-only)
 │   ├── management/commands/recount_poll.py  # rebuild counters from Vote rows
 │   ├── migrations/           # 0001 initial, 0002 index, 0003 rank CheckConstraint,
-│   │                         # 0004 integrity_guards (SET_NULL, client_ip, CI uniqueness)
+│   │                         # 0004 integrity_guards (SET_NULL, client_ip, CI uniqueness),
+│   │                         # 0005 anonymous_ballot_privacy (scrubs account links),
+│   │                         # 0006 anonymize_ballot_client_ip (raw IP → rotated digest)
 │   └── templates/polls/      # base, home, detail, create, share, widget, partials/
 └── templates/registration/   # signup, login, logged_out, password change + reset
 ```
