@@ -13,6 +13,12 @@ from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.text import slugify
 
+from .throttling import (
+    IP_HASH_WINDOW_SECONDS,
+    anonymized_ip,
+    anonymized_ip_candidates,
+)
+
 # Fallback for the per-IP anonymous-ballot cap, used when the project does
 # not define settings.POLL_SETTINGS (cast_vote() previously raised KeyError).
 DEFAULT_ANON_IP_BALLOT_LIMIT_PER_DAY = 20
@@ -232,7 +238,11 @@ class Poll(models.Model):
         ranks may be ints or numeric strings (as they arrive from a form);
         anything else raises ``InvalidVote``.
         ``client_ip`` (optional, anonymous polls only — the view passes it for
-        anonymous polls) enables the per-IP successful-ballot cap.
+        anonymous polls) enables the per-IP successful-ballot cap. The
+        address itself is never stored: the ballot records only a keyed,
+        window-rotated digest of it (``Ballot.client_ip_hash``, see
+        ``polls.throttling.anonymized_ip``), which expires with the cap's
+        rolling window.
 
         Anonymity guarantee: on an anonymous poll (``requires_auth == False``)
         the ballot's identity is the signed voter token *alone*. ``user`` is
@@ -326,13 +336,23 @@ class Poll(models.Model):
             # may actually record on one poll per rolling 24h window, closing
             # the cookie-less bypass (a fresh token per request). An abuse
             # brake, not a security boundary — best-effort under concurrency.
+            #
+            # Ballots store a keyed digest of the address, rotated per window
+            # (see Ballot.client_ip_hash) — never the address itself. The
+            # rolling window equals the digest rotation period (both
+            # IP_HASH_WINDOW_SECONDS), so it spans at most two rotation
+            # buckets: comparing against the current AND previous bucket's
+            # digests, filtered by created_at, counts exactly the ballots
+            # this address recorded inside the window — including ballots
+            # minted just before a window boundary rolled over.
             if client_ip and not poll.requires_auth:
                 limit = getattr(settings, "POLL_SETTINGS", {}).get(
                     "ANON_IP_BALLOT_LIMIT_PER_DAY", DEFAULT_ANON_IP_BALLOT_LIMIT_PER_DAY
                 )
-                window_start = timezone.now() - timedelta(days=1)
+                window_start = timezone.now() - timedelta(seconds=IP_HASH_WINDOW_SECONDS)
                 recent = poll.ballots.filter(
-                    client_ip=client_ip, created_at__gte=window_start
+                    client_ip_hash__in=anonymized_ip_candidates(client_ip),
+                    created_at__gte=window_start,
                 ).count()
                 if recent >= limit:
                     raise RateLimited(
@@ -368,7 +388,15 @@ class Poll(models.Model):
                         else None,
                         # CharField is NOT NULL — use "" not None for authenticated polls.
                         voter_token=voter_token if (voter_token and not poll.requires_auth) else "",
-                        client_ip=client_ip or None,
+                        # Privacy: store only the keyed, window-rotated digest
+                        # of the address (never the address itself) — and only
+                        # on anonymous polls, mirroring the cap condition above
+                        # (authenticated ballots carry no IP data at all).
+                        client_ip_hash=(
+                            anonymized_ip(client_ip)
+                            if (client_ip and not poll.requires_auth)
+                            else None
+                        ),
                     )
             except IntegrityError as exc:
                 raise AlreadyVoted("You have already voted on this poll.") from exc
@@ -478,15 +506,19 @@ class Ballot(models.Model):
         # Both a fixed 64-char hex digest and a signed string now fit.
         help_text="Signed anonymous voter identifier (see polls.signing).",
     )
-    client_ip = models.GenericIPAddressField(
+    client_ip_hash = models.CharField(
+        max_length=64,
         null=True,
         blank=True,
-        db_index=True,
         help_text=(
-            "Client IP on anonymous ballots, collected solely for the per-IP "
-            "ballot cap (ANON_IP_BALLOT_LIMIT_PER_DAY). Visible only to staff "
-            "via the Django admin; kept as long as the ballot row exists "
-            "(see README: Anonymous ballot privacy)."
+            "Keyed, window-rotated digest of the client address on anonymous "
+            "ballots, collected solely for the per-IP ballot cap "
+            "(ANON_IP_BALLOT_LIMIT_PER_DAY). The raw address is never stored: "
+            "this is a 128-bit truncated HMAC-SHA256 whose subkey is derived "
+            "from SECRET_KEY and rotated every 24h (the cap's rolling window, "
+            "see polls.throttling), so the value cannot be reversed without "
+            "the secret key and expires with its window (see README: "
+            "Anonymous ballot privacy)."
         ),
     )
     created_at = models.DateTimeField(auto_now_add=True)
@@ -494,10 +526,13 @@ class Ballot(models.Model):
     class Meta:
         ordering = ("-created_at",)
         indexes = [
-            # Serves the per-IP ballot cap in cast_vote() (poll + IP + rolling
-            # 24h window) as a single index scan instead of filtering the
-            # whole table by client_ip.
-            models.Index(fields=["poll", "client_ip", "created_at"]),
+            # Serves the per-IP ballot cap in cast_vote() (poll + IP digest +
+            # rolling 24h window) as a single index scan instead of filtering
+            # the whole table by client_ip_hash.
+            models.Index(
+                fields=["poll", "client_ip_hash", "created_at"],
+                name="polls_ballot_iphash_cap_idx",
+            ),
         ]
         constraints = [
             # One ballot per authenticated user per poll. On MySQL/MariaDB the
