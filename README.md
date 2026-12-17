@@ -274,9 +274,11 @@ secure cookies and HTTPS redirect switch on, and seeding is refused.
 
 ## Testing
 
-The suite lives in `polls/tests.py` (core) and `polls/test_config_guards.py`
-(production-configuration-guard and static-asset-URL regressions); both are
-discovered by `manage.py test polls`.
+The suite lives in `polls/tests.py` (core), `polls/test_config_guards.py`
+(production-configuration-guard and static-asset-URL regressions), and
+`polls/test_anonymous_ballot_privacy.py` (anonymous-ballot privacy and
+client-IP anonymization contracts); all are discovered by
+`manage.py test polls`.
 
 ```bash
 python manage.py test polls        # run everything against SQLite
@@ -432,7 +434,8 @@ Postgres path above. MySQL is **not** a verified production backend.
   window, enforced inside `cast_vote()`. This closes the cookie-less bypass
   where every request mints a fresh token and records a ballot. Authenticated
   polls are not affected. The cap never stores the raw address: ballots carry
-  only a keyed, window-rotated digest of it (see the privacy bullet below),
+  only a keyed, window-rotated digest of it (see the IP retention policy
+  below),
   and the lookup compares the current and previous digest windows — a rolling
   24h window spans at most two, so the count stays exact across window
   boundaries.
@@ -452,22 +455,39 @@ Postgres path above. MySQL is **not** a verified production backend.
   auxiliary fields are stored alongside an anonymous ballot: the signed voter
   id (random hex, no personal data) and `client_ip_hash` — a digest of the
   client address resolved by `polls.throttling.client_ip()`, collected solely
-  for the per-IP abuse cap above. The raw address is **never written to the
-  database**: the stored value is a 128-bit truncated HMAC-SHA256 whose
-  subkey is derived from `SECRET_KEY` and rotated every 24h (the cap's
-  rolling window, see `polls.throttling.anonymized_ip`). That makes it
-  non-reversible without the secret key (an unkeyed hash of an IPv4 address
-  would be worthless — the whole address space fits in a lookup table),
-  unlinkable across windows, and short-lived: a digest can only match cap
-  lookups during the window it was minted in, after which it is dead data.
-  Staff can still see the digest in the Django admin's Ballot page, but it
-  neither identifies a voter nor can it be turned back into an address; it
-  is never displayed on the public site. Migration
-  `0006_anonymize_ballot_client_ip` converted every raw address recorded by
-  earlier versions to the digest of its own window and dropped the raw
-  column. Authenticated polls record no IP at all. If you operate this app
-  under a data-protection regime, state this collection in your own privacy
-  notice before accepting anonymous votes.
+  for the per-IP abuse cap above. Staff can see the digest in the Django
+  admin's Ballot page, but it neither identifies a voter nor can it be turned
+  back into an address; it is never displayed on the public site.
+  Authenticated polls record no IP data at all. If you operate this app under
+  a data-protection regime, state this collection in your own privacy notice
+  before accepting anonymous votes.
+- **IP retention policy for anonymous ballots.** **Raw-address retention is
+  zero, at every point in a ballot's life.** The address exists only
+  transiently in request memory while a vote is processed; the database
+  receives only a 128-bit truncated HMAC-SHA256 of it (`client_ip_hash`),
+  whose subkey is derived from `SECRET_KEY` and rotated every 24h — the
+  cap's rolling window (see `polls.throttling.anonymized_ip`). The digest is
+  non-reversible without the secret key (a leaked database dump alone yields
+  nothing — an unkeyed hash of an IPv4 address would be worthless, since the
+  whole address space fits in a lookup table) and short-lived by
+  construction: it can only match cap lookups during the 24h window it was
+  minted in, so it expires functionally rather than on a schedule, and no
+  retention period or purge job is needed — there is nothing reversible or
+  identifying in storage to expire. Within a single window the same address
+  yields the same digest on every poll (that is what lets the cap count per
+  address), so ballots from one address are correlatable across polls inside
+  that window — never across windows, and never back to an address. After
+  its window a digest is inert: the cap never consults one older than its
+  window, it remains on the ballot row purely as an irreversible artifact,
+  and it disappears when the ballot itself is deleted (an admin action,
+  which also recounts the poll). Operators whose own data-protection rules
+  require even the inert digests to be dropped on a schedule can null the
+  column on ballots older than one window from a scheduled task — safe at
+  any time, since no enforcement path ever reads a digest outside its
+  window. Migration `0006_anonymize_ballot_client_ip` converted every raw
+  address recorded by earlier versions to the digest of its own window and
+  dropped the raw column, so rows predating this policy hold nothing
+  reversible either.
 - **Counter integrity.** `Ballot.user` is `SET_NULL`, so deleting a user never
   cascades their ballots (or the counters that count them) away. The admin
   makes the denormalised counters read-only, locks `poll_type` and choice
