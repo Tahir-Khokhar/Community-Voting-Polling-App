@@ -216,12 +216,12 @@ class ChoiceAdmin(ChoiceEditGuardMixin, admin.ModelAdmin):
 
 @admin.register(Ballot)
 class BallotAdmin(admin.ModelAdmin):
-    list_display = ("poll", "voter", "voter_token", "client_ip", "created_at")
+    list_display = ("poll", "voter", "voter_token", "client_ip_hash", "created_at")
     list_filter = ("poll",)
     search_fields = ("voter_token", "user__username")
     # Ballots are immutable operational records: editing one by hand (its poll,
     # user, or token) would desync the denormalised counters from the rows.
-    readonly_fields = ("poll", "voter", "voter_token", "client_ip", "created_at")
+    readonly_fields = ("poll", "voter", "voter_token", "client_ip_hash", "created_at")
 
     @admin.display(
         description="Voter (account shown on authenticated polls only)",

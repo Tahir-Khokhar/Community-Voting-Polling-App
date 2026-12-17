@@ -29,7 +29,7 @@ from .exceptions import AlreadyVoted, InvalidVote, PollClosed, RateLimited
 from .models import Ballot, Choice, Poll, Vote
 from .signing import cookie_name, mint_voter_token, verify_voter_token
 from .templatetags.poll_extras import pct
-from .throttling import client_ip, vote_attempt_allowed
+from .throttling import anonymized_ip, client_ip, vote_attempt_allowed
 
 
 def make_poll(title="Test poll", poll_type="single", voting_mode="anonymous",
@@ -1658,7 +1658,10 @@ class ClientIpTests(TestCase):
         self.assertFalse(vote_attempt_allowed(req, poll_id=990001))
 
     @override_settings(TRUSTED_PROXY_DEPTH=1)
-    def test_vote_view_records_resolved_ip_on_ballot(self):
+    def test_vote_view_records_only_a_hashed_ip_on_ballot(self):
+        # The resolved client address is stored ONLY as the keyed, window-
+        # rotated digest (Ballot.client_ip_hash): the raw address must never
+        # reach the database (see AnonymousIpAnonymizationTests).
         poll = make_poll(title="IP probe", n_choices=2)
         choice = poll.choices.first()
         self.client.post(
@@ -1668,4 +1671,5 @@ class ClientIpTests(TestCase):
             HTTP_X_FORWARDED_FOR="198.51.100.7",
         )
         ballot = Ballot.objects.get(poll=poll)
-        self.assertEqual(ballot.client_ip, "198.51.100.7")
+        self.assertEqual(ballot.client_ip_hash, anonymized_ip("198.51.100.7"))
+        self.assertNotEqual(ballot.client_ip_hash, "198.51.100.7")
