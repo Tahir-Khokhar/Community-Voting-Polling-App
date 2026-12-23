@@ -1,0 +1,12 @@
+{
+  "name": "community-voting-polling-app",
+  "private": true,
+  "description": "Build tooling for the vendored Tailwind stylesheet (static/css/tailwind.min.css). The compiled stylesheet is committed, so Node is only needed when template classes change.",
+  "scripts": {
+    "build:css": "tailwindcss -i ./static/css/tailwind.src.css -o ./static/css/tailwind.min.css --minify",
+    "watch:css": "tailwindcss -i ./static/css/tailwind.src.css -o ./static/css/tailwind.min.css --watch"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}
