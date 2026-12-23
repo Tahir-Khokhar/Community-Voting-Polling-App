@@ -1,0 +1,15 @@
+/*
+ * Source for the compiled Tailwind stylesheet (static/css/tailwind.min.css).
+ *
+ * The app no longer uses the Tailwind Play CDN: base.html links the compiled
+ * file, and the CSP can therefore stay free of third-party script hosts and
+ * of style-src 'unsafe-inline'. The compiled output is committed, so Node is
+ * only needed when you change Tailwind classes anywhere under
+ * polls/templates/, templates/ or static/js/:
+ *
+ *     npm install
+ *     npm run build:css
+ */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

@@ -9,12 +9,13 @@
       {{ percent|floatformat:0 }}%
     </span>
   </div>
+  {# Width comes from the generated .pct-N utility (premium3d.css) — no inline style attr, so style-src can drop 'unsafe-inline'. #}
   <div class="h-2.5 w-full rounded-full bg-ink-100 overflow-hidden">
     <div class="bar-fill h-full rounded-full
       {% if percent == 0 %}bg-ink-200
       {% elif percent >= 50 %}bg-brand-600
-      {% else %}bg-brand-400{% endif %}"
-      style="width: {{ percent }}%;">
+      {% else %}bg-brand-400{% endif %}
+      pct-{{ percent|floatformat:0 }}">
     </div>
   </div>
 </div>

@@ -8,14 +8,15 @@ per-response by setting ``response.csp_overrides = {"CSP_FRAME_ANCESTORS": "*"}`
 allow itself to be embedded in iframes on other sites, while every other page
 stays locked down.
 
-A per-request nonce is generated for ``script-src`` so the one inline script
-(the Tailwind config object in base.html) can be allowed *by nonce* instead of
-``'unsafe-inline'``. In production (DEBUG off) ``'unsafe-inline'`` is dropped
-from ``script-src`` entirely; in dev it is kept for convenience (a nonce takes
-precedence over ``'unsafe-inline'`` per the CSP spec, so the nonce still
-governs). Inline *styles* still need ``'unsafe-inline'`` while the Tailwind
-Play CDN is in use, because it injects a generated ``<style>`` at runtime;
-production should build Tailwind locally to remove that (see README).
+A per-request nonce is generated for ``script-src`` so inline scripts (e.g.
+the copy-to-clipboard snippet on the share page) are allowed *by nonce*
+instead of ``'unsafe-inline'``. In production (DEBUG off) ``'unsafe-inline'``
+is dropped from ``script-src`` entirely; in dev it is kept for convenience (a
+nonce takes precedence over ``'unsafe-inline'`` per the CSP spec, so the nonce
+still governs). ``style-src`` needs no ``'unsafe-inline'`` at all: Tailwind is
+compiled locally (the Play CDN is gone, so nothing injects a ``<style>`` at
+runtime) and no template ships an inline style attribute — result-bar widths
+use the generated ``.pct-N`` utilities in premium3d.css (see README).
 
 A couple of related security headers are also set here so they live in one
 place: ``X-Content-Type-Options``, ``Referrer-Policy``, ``Permissions-Policy``.
@@ -43,9 +44,10 @@ _DIRECTIVE_SETTINGS = [
 def _build_csp_header(overrides, nonce):
     """Render the CSP header string from settings + per-response overrides.
 
-    ``nonce`` (per-request) is injected into script-src so the inline Tailwind
-    config script can run without 'unsafe-inline'. In production 'unsafe-inline'
-    is stripped from script-src; the nonce is the sole inline-script allow-list.
+    ``nonce`` (per-request) is injected into script-src so inline scripts (e.g.
+    the share page's copy-to-clipboard snippet) are allowed by nonce. In
+    production 'unsafe-inline' is stripped from script-src; the nonce is the
+    sole inline-script allow-list.
     """
     parts = []
     for setting_name, directive in _DIRECTIVE_SETTINGS:

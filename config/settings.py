@@ -343,18 +343,24 @@ X_FRAME_OPTIONS = "DENY"
 # --- Content Security Policy ----------------------------------------------
 # A strict baseline CSP. The widget view relaxes frame-ancestors so the poll
 # can be embedded on other sites; everything else denies being framed.
+#
+# Everything loads from this origin: Tailwind is compiled locally
+# (static/css/tailwind.min.css — see tailwind.config.js) and HTMX is vendored
+# (static/vendor/htmx.min.js), so script-src needs no third-party hosts. There
+# are no inline styles anywhere (bar widths use the generated .pct-N utilities
+# in premium3d.css), so style-src needs no 'unsafe-inline' and keeps only the
+# Google Fonts stylesheet host. script-src keeps the documented dev-
+# convenience 'unsafe-inline' — the middleware strips it from the emitted
+# header whenever DEBUG is off, so production inline scripts are governed by
+# the per-request nonce alone.
 CSP_DEFAULT_SRC = ("'self'",)
 CSP_SCRIPT_SRC = (
     "'self'",
-    "https://cdn.tailwindcss.com",   # Tailwind CDN (dev convenience)
-    "https://unpkg.com",             # HTMX
-    "'unsafe-inline'",               # Tailwind CDN injects inline styles
+    "'unsafe-inline'",               # dev convenience; stripped in production
 )
 CSP_STYLE_SRC = (
     "'self'",
-    "https://cdn.tailwindcss.com",
     "https://fonts.googleapis.com",  # Google Fonts CSS stylesheet
-    "'unsafe-inline'",               # Tailwind utility classes are inline
 )
 CSP_IMG_SRC = ("'self'", "data:", "https:")
 CSP_FONT_SRC = ("'self'", "https://fonts.gstatic.com", "https://fonts.googleapis.com")

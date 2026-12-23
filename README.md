@@ -56,7 +56,7 @@ signed anonymous token per browser for unauthenticated polls.
 - Unique slug-based poll URLs (`django-autoslug`).
 - QR-code sharing of the poll URL.
 - An iframe-embeddable widget with a deliberately scoped embedding policy.
-- A strict Content Security Policy with per-request nonces for inline scripts and SRI on the HTMX CDN.
+- A strict Content Security Policy with per-request nonces for inline scripts; Tailwind and HTMX are served same-origin (compiled stylesheet + vendored 1.9.12 build).
 - Race-safe vote counting: `transaction.atomic()` + `select_for_update()` on the Poll and Choice rows, plus database-level unique constraints.
 - A lightweight, dependency-free vote-attempt throttle (abuse brake) plus a
   per-IP cap on successful anonymous ballots (3 per rolling 24h per poll) that
@@ -73,8 +73,8 @@ signed anonymous token per browser for unauthenticated polls.
 | --- | --- | --- |
 | Language | Python 3.12 | All server-side logic |
 | Web framework | Django 6.1.3 | ORM, class-based views, templates, auth, admin, signing, middleware |
-| Frontend interactivity | HTMX 1.9.12 (CDN, with SRI) | Live result polling and form submission via partial swaps |
-| Styling | Tailwind CSS (Play CDN in dev) | Utility-first styling with a custom brand/ink palette |
+| Frontend interactivity | HTMX 1.9.12 (vendored) | Live result polling and form submission via partial swaps |
+| Styling | Tailwind CSS 3.4 (compiled locally) | Utility-first styling with a custom brand/ink palette |
 | Typeface | Inter (Google Fonts) | Body and heading font |
 | Database | SQLite (dev) / PostgreSQL (prod) | SQLite is zero-config; PostgreSQL is the verified production backend |
 | Slug generation | django-autoslug 1.9.9 | `AutoSlugField` for unique readable poll URLs |
@@ -88,11 +88,12 @@ Only four packages beyond the standard library are required (see
 ## Architecture overview
 
 The project is a single Django project package (`config/`) with one application
-(`polls/`). Rendering uses Django Templates + HTMX — there is no SPA framework
-and no client-side build step in development. Every page is a class-based view,
-and all vote writes funnel through a single service-level method,
-`Poll.cast_vote()`, so the transactional counter update lives in exactly one
-place rather than being duplicated across views.
+(`polls/`). Rendering uses Django Templates + HTMX — there is no SPA framework,
+and the only build step is the optional Tailwind stylesheet compile
+(`npm run build:css`; the compiled output is committed). Every page is a
+class-based view, and all vote writes funnel through a single service-level
+method, `Poll.cast_vote()`, so the transactional counter update lives in
+exactly one place rather than being duplicated across views.
 
 **Request flow.** A `GET /<slug>/` renders either the vote form partial or the
 results partial inside a `#poll-interactive` container. Submitting the vote form
@@ -263,22 +264,38 @@ python manage.py seed_polls        # optional: demo data (refuses when DEBUG off
 python manage.py runserver         # http://127.0.0.1:8000
 ```
 
-The dev settings use SQLite and the Tailwind Play CDN. With `DJANGO_DEBUG=True`
-the voter cookie is **not** marked `Secure` (so it sets over plain HTTP) and
-`script-src` keeps `'unsafe-inline'` for convenience — a per-request nonce
-still governs inline scripts (per the CSP spec a nonce takes precedence over
-`'unsafe-inline'`). With `DJANGO_DEBUG` unset the app fails safe (`DEBUG=False`):
-secure cookies and HTTPS redirect switch on, and seeding is refused.
+The dev settings use SQLite and the committed compiled Tailwind stylesheet
+(`static/css/tailwind.min.css`) — there is no runtime CSS CDN. With
+`DJANGO_DEBUG=True` the voter cookie is **not** marked `Secure` (so it sets
+over plain HTTP). In dev, `script-src` still carries the convenience
+`'unsafe-inline'`, but a per-request nonce governs inline scripts (per the
+CSP spec a nonce takes precedence over `'unsafe-inline'`), and the middleware
+strips `'unsafe-inline'` from `script-src` whenever `DEBUG` is off — so
+production headers are `'self'` + nonce only. `style-src` has no
+`'unsafe-inline'` in either mode: Tailwind is compiled locally and no template
+ships an inline style attribute. With `DJANGO_DEBUG` unset the app fails safe
+(`DEBUG=False`): secure cookies and HTTPS redirect switch on, and seeding is
+refused.
+
+When you add or change Tailwind classes in templates or JS, rebuild the
+stylesheet and commit it (Node is only needed for this step):
+
+```bash
+npm install
+npm run build:css     # rebuilds static/css/tailwind.min.css from tailwind.src.css
+```
 
 ---
 
 ## Testing
 
 The suite lives in `polls/tests.py` (core), `polls/test_config_guards.py`
-(production-configuration-guard and static-asset-URL regressions), and
+(production-configuration-guard and static-asset-URL regressions),
 `polls/test_anonymous_ballot_privacy.py` (anonymous-ballot privacy and
-client-IP anonymization contracts); all are discovered by
-`manage.py test polls`.
+client-IP anonymization contracts), `polls/test_csp_vendored_assets.py`
+(vendored-asset URLs, no inline styles, tightened-CSP headers), and
+`polls/test_choice_bulk_delete_guard.py` (the admin bulk-delete guard on
+voted polls); all are discovered by `manage.py test polls`.
 
 ```bash
 python manage.py test polls        # run everything against SQLite
@@ -374,10 +391,11 @@ Postgres path above. MySQL is **not** a verified production backend.
    from your web server / CDN.
 6. **WSGI/ASGI server.** Run under `gunicorn` (or `uvicorn`/`daphne` if you add
    ASGI): `gunicorn config.wsgi:application`.
-7. **Tailwind.** Replace the Play CDN with a locally built `tailwind.css`
-   (the CDN injects inline `<style>` at runtime, which is why `style-src` keeps
-   `'unsafe-inline'` in dev). With a built stylesheet you can drop
-   `'unsafe-inline'` from `CSP_STYLE_SRC` entirely.
+7. **Tailwind (already done).** The Play CDN is gone: the compiled
+   stylesheet is committed at `static/css/tailwind.min.css` and served from
+   `STATICFILES_DIRS`, so `CSP_STYLE_SRC` keeps no `'unsafe-inline'`. If you
+   change Tailwind classes, rebuild: `npm install && npm run build:css`
+   (config in `tailwind.config.js`, source in `static/css/tailwind.src.css`).
 8. **Verify.** `python manage.py check --deploy` reports **0 issues** when run
    with a strong key and `DEBUG=False`.
 
@@ -410,9 +428,17 @@ Postgres path above. MySQL is **not** a verified production backend.
   `DEBUG=False`. Session and CSRF cookies are Secure when `DEBUG=False`.
 - **CSP.** A strict baseline (`default-src 'self'`, `frame-ancestors 'none'`,
   `base-uri 'none'`, `form-action 'self'`). Inline scripts run by per-request
-  nonce; `'unsafe-inline'` is dropped from `script-src` in production. The HTMX
-  CDN script carries an SRI `integrity` attribute pinning the exact 1.9.12
-  build. The widget view is the sole page that relaxes `frame-ancestors`.
+  nonce; `'unsafe-inline'` never reaches a production `script-src` (the
+  middleware strips it when `DEBUG` is off) and `style-src` never lists it at
+  all. Every asset is same-origin: Tailwind is compiled locally
+  (`static/css/tailwind.min.css`, rebuilt via `npm run build:css`) and HTMX is
+  vendored at `static/vendor/htmx.min.js` — the exact 1.9.12 build the old CDN
+  `integrity` hash pinned, verified byte-for-byte. No template ships an inline
+  style attribute (result-bar widths use the generated `.pct-N` utilities), and
+  a regression test fails on any page that re-introduces one or references a
+  CDN asset. The only remaining third-party hosts are Google Fonts for the
+  webfont stylesheet/files. The widget view is the sole page that relaxes
+  `frame-ancestors`.
 - **Framing.** Every normal page sends `X-Frame-Options: DENY` and
   `frame-ancestors 'none'`. The widget is `xframe_options_exempt` and emits
   `frame-ancestors *` so it can be embedded; this is a deliberate, documented
@@ -527,8 +553,8 @@ testing the logic, but it does **not** exercise PostgreSQL's row-level
 on PostgreSQL. See [Testing → PostgreSQL](#postgresql).
 
 **Local development vs. production configuration.** Local dev uses SQLite, the
-Tailwind CDN, `DJANGO_DEBUG=True`, a console email backend, and a per-process
-locmem cache. Production uses PostgreSQL, a shared cache (Redis/memcached), an
+same compiled Tailwind stylesheet as production, `DJANGO_DEBUG=True`, a console
+email backend, and a per-process locmem cache. Production uses PostgreSQL, a shared cache (Redis/memcached), an
 SMTP email backend, `DEBUG=False` (the fail-safe default, with HSTS / Secure
 cookies / HTTPS redirect, and a required secret key), and a locally built
 Tailwind stylesheet. All of this is selected by environment variables — the
@@ -577,9 +603,12 @@ same code runs in both.
 - **Dev throttle is per-process.** With the default `LocMemCache` the
   vote-attempt throttle is per worker process. Production must configure a
   shared cache backend for a consistent counter.
-- **Tailwind Play CDN in development** requires `'unsafe-inline'` in
-  `style-src` (it injects a generated `<style>` at runtime). Build Tailwind
-  locally for production to remove it.
+- **The compiled Tailwind stylesheet is committed.** `static/css/tailwind.min.css`
+  is built from `static/css/tailwind.src.css` + `tailwind.config.js` and
+  checked in, so deploys need no Node toolchain; rebuild and commit it after
+  changing Tailwind classes (`npm install && npm run build:css`). A stale
+  stylesheet only means new/renamed classes render unstyled — the test suite
+  pins the pages' asset URLs so a forgotten build is easy to spot.
 
 ---
 
@@ -607,7 +636,9 @@ Community-Voting-Polling-App/
 ├── requirements.txt          # 4 pinned packages
 ├── README.md
 ├── db.sqlite3                # created by migrate
-├── static/                   # premium3d.css, js, vendored three.min.js, favicon.ico
+├── package.json + tailwind.config.js   # Tailwind build (npm run build:css)
+├── static/                   # compiled tailwind.min.css + src, premium3d.css,
+│                             # js, vendored htmx.min.js + three.min.js, favicon.ico
 ├── config/                   # Django project package
 │   ├── settings.py           # CSP_* + POLL_SETTINGS + env-driven DB/email/cache
 │   ├── urls.py               # incl. /favicon.ico redirect

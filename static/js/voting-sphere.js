@@ -1,5 +1,5 @@
 /*
- * Strawpoll — rotating 3D voting sphere (home page hero).
+ * Community Polls — rotating 3D voting sphere (home page hero).
  *
  * A single lightweight scene, no external models:
  *   * a wireframe icosahedron core with an inner glow,
