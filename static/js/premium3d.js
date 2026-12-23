@@ -1,5 +1,5 @@
 /*
- * Strawpoll premium interactions — no dependencies.
+ * Community Polls premium interactions — no dependencies.
  *   * Scroll reveal via IntersectionObserver (re-initialised after HTMX swaps)
  *   * Subtle 3D hover tilt + light shine on [data-tilt] cards
  *   * Glowing click ripple on .btn-glow buttons
