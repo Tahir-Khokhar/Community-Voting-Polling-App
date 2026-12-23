@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Strawpoll — Premium 3D design system
+   Community Polls — Premium 3D design system
    --------------------------------------------------------------------------
    Dark navy canvas, glassmorphism surfaces, electric blue / purple / cyan
    gradients, soft glows and 3D depth. Loaded on every page. The Three.js
@@ -44,6 +44,14 @@ h1, h2, h3, .font-display { font-family: 'Sora', 'Inter', system-ui, sans-serif;
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+}
+
+/* --- Brand mark (header logo) ------------------------------------------------ */
+/* Replaces the former inline style attribute: with style-src 'unsafe-inline'
+   dropped from the CSP, presentational styling lives here. */
+.logo-orb {
+  background: linear-gradient(135deg, #2563eb, #7c3aed 55%, #0891b2);
+  box-shadow: 0 0 16px -2px rgba(99, 102, 241, .7);
 }
 
 /* --- Glass surfaces --------------------------------------------------------- */
@@ -203,6 +211,113 @@ input[type="radio"], input[type="checkbox"] { width: auto; accent-color: #3b82f6
 @keyframes grow-bar { from { width: 0; } }
 @keyframes bar-shine { 0% { transform: translateX(-100%); } 55%, 100% { transform: translateX(100%); } }
 
+/* --- Result bar widths (.pct-N = N%) ----------------------------------------- */
+/* One utility per integer percentage: _bar.html marks each bar with
+   `pct-{{ percent|floatformat:0 }}`, so bar widths need no inline style
+   attribute — that is what lets style-src drop 'unsafe-inline'. Keep the
+   0-100 sequence complete if you edit by hand. */
+.pct-0 { width: 0%; }
+.pct-1 { width: 1%; }
+.pct-2 { width: 2%; }
+.pct-3 { width: 3%; }
+.pct-4 { width: 4%; }
+.pct-5 { width: 5%; }
+.pct-6 { width: 6%; }
+.pct-7 { width: 7%; }
+.pct-8 { width: 8%; }
+.pct-9 { width: 9%; }
+.pct-10 { width: 10%; }
+.pct-11 { width: 11%; }
+.pct-12 { width: 12%; }
+.pct-13 { width: 13%; }
+.pct-14 { width: 14%; }
+.pct-15 { width: 15%; }
+.pct-16 { width: 16%; }
+.pct-17 { width: 17%; }
+.pct-18 { width: 18%; }
+.pct-19 { width: 19%; }
+.pct-20 { width: 20%; }
+.pct-21 { width: 21%; }
+.pct-22 { width: 22%; }
+.pct-23 { width: 23%; }
+.pct-24 { width: 24%; }
+.pct-25 { width: 25%; }
+.pct-26 { width: 26%; }
+.pct-27 { width: 27%; }
+.pct-28 { width: 28%; }
+.pct-29 { width: 29%; }
+.pct-30 { width: 30%; }
+.pct-31 { width: 31%; }
+.pct-32 { width: 32%; }
+.pct-33 { width: 33%; }
+.pct-34 { width: 34%; }
+.pct-35 { width: 35%; }
+.pct-36 { width: 36%; }
+.pct-37 { width: 37%; }
+.pct-38 { width: 38%; }
+.pct-39 { width: 39%; }
+.pct-40 { width: 40%; }
+.pct-41 { width: 41%; }
+.pct-42 { width: 42%; }
+.pct-43 { width: 43%; }
+.pct-44 { width: 44%; }
+.pct-45 { width: 45%; }
+.pct-46 { width: 46%; }
+.pct-47 { width: 47%; }
+.pct-48 { width: 48%; }
+.pct-49 { width: 49%; }
+.pct-50 { width: 50%; }
+.pct-51 { width: 51%; }
+.pct-52 { width: 52%; }
+.pct-53 { width: 53%; }
+.pct-54 { width: 54%; }
+.pct-55 { width: 55%; }
+.pct-56 { width: 56%; }
+.pct-57 { width: 57%; }
+.pct-58 { width: 58%; }
+.pct-59 { width: 59%; }
+.pct-60 { width: 60%; }
+.pct-61 { width: 61%; }
+.pct-62 { width: 62%; }
+.pct-63 { width: 63%; }
+.pct-64 { width: 64%; }
+.pct-65 { width: 65%; }
+.pct-66 { width: 66%; }
+.pct-67 { width: 67%; }
+.pct-68 { width: 68%; }
+.pct-69 { width: 69%; }
+.pct-70 { width: 70%; }
+.pct-71 { width: 71%; }
+.pct-72 { width: 72%; }
+.pct-73 { width: 73%; }
+.pct-74 { width: 74%; }
+.pct-75 { width: 75%; }
+.pct-76 { width: 76%; }
+.pct-77 { width: 77%; }
+.pct-78 { width: 78%; }
+.pct-79 { width: 79%; }
+.pct-80 { width: 80%; }
+.pct-81 { width: 81%; }
+.pct-82 { width: 82%; }
+.pct-83 { width: 83%; }
+.pct-84 { width: 84%; }
+.pct-85 { width: 85%; }
+.pct-86 { width: 86%; }
+.pct-87 { width: 87%; }
+.pct-88 { width: 88%; }
+.pct-89 { width: 89%; }
+.pct-90 { width: 90%; }
+.pct-91 { width: 91%; }
+.pct-92 { width: 92%; }
+.pct-93 { width: 93%; }
+.pct-94 { width: 94%; }
+.pct-95 { width: 95%; }
+.pct-96 { width: 96%; }
+.pct-97 { width: 97%; }
+.pct-98 { width: 98%; }
+.pct-99 { width: 99%; }
+.pct-100 { width: 100%; }
+
 /* --- Donut chart (built from real percentages by premium3d.js) ------------------------ */
 .donut-seg {
   transition: stroke-dasharray .9s cubic-bezier(.22, 1, .36, 1);
@@ -243,6 +358,9 @@ body { animation: page-in .5s ease both; }
 .tilt:hover .tilt-shine { opacity: 1; }
 
 /* --- Hero: CSS orb fallback + Three.js canvas -------------------------------------------- */
+/* Soft glow under the hero card (was an inline style attribute; moved so the
+   CSP can drop style-src 'unsafe-inline'). */
+.hero-glow { box-shadow: 0 30px 80px -30px rgba(37, 99, 235, .45); }
 .orb-fallback {
   width: clamp(220px, 30vw, 380px);
   aspect-ratio: 1 / 1;
@@ -274,6 +392,10 @@ body { animation: page-in .5s ease both; }
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(139, 92, 246, .4); border: 2px solid transparent; background-clip: padding-box; }
 ::selection { background: rgba(139, 92, 246, .45); color: #fff; }
+
+/* --- Share page: embedded-widget preview frame --------------------------------------------- */
+/* Replaces an inline style attribute on the live-preview iframe. */
+.iframe-preview { border: 1px solid #18233c; border-radius: 12px; }
 
 /* --- Reduced motion: honour the user's preference ------------------------------------------ */
 @media (prefers-reduced-motion: reduce) {
