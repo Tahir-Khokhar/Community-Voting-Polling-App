@@ -53,6 +53,7 @@ class Command(BaseCommand):
         recounted = 0
         for poll in polls:
             ballots = poll.total_ballots()
+            n_choices = poll.choices.count()  # computed once for the report
             poll.recount()
             recounted += 1
             self.stdout.write(
@@ -61,8 +62,8 @@ class Command(BaseCommand):
                     poll.slug,
                     ballots,
                     "" if ballots == 1 else "s",
-                    poll.choices.count(),
-                    "" if poll.choices.count() == 1 else "s",
+                    n_choices,
+                    "" if n_choices == 1 else "s",
                     "ranked/Borda" if poll.is_ranked else "single-choice",
                 )
             )

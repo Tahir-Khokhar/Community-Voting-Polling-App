@@ -69,6 +69,32 @@ class VendoredAssetCspTests(TestCase):
         self.assertNotIn("'unsafe-inline'", style_src)
         self.assertNotIn("cdn.tailwindcss.com", style_src)
 
+    def test_csp_img_src_has_no_blanket_https(self):
+        """img-src is 'self' + data: — no catch-all https: source.
+
+        The only rendered <img> is the app's own QR endpoint, and data: covers
+        the select-arrow SVG background-image in premium3d.css. A blanket
+        https: would silently let any third-party image be embedded anywhere.
+        """
+        csp = self.client.get("/")["Content-Security-Policy"]
+        img_src = csp.split("img-src")[1].split(";")[0]
+        self.assertIn("'self'", img_src)
+        self.assertIn("data:", img_src)
+        self.assertNotIn("https:", img_src)
+
+    def test_csp_font_src_serves_font_files_from_gstatic_only(self):
+        """font-src names only the host that serves the .woff2 files.
+
+        Google Fonts' stylesheet (fonts.googleapis.com) is loaded via
+        style-src; the font files themselves come from fonts.gstatic.com.
+        Listing the stylesheet host under font-src was dead allow-listing.
+        """
+        csp = self.client.get("/")["Content-Security-Policy"]
+        font_src = csp.split("font-src")[1].split(";")[0]
+        self.assertIn("'self'", font_src)
+        self.assertIn("fonts.gstatic.com", font_src)
+        self.assertNotIn("fonts.googleapis.com", font_src)
+
     @override_settings(DEBUG=False)
     def test_production_script_src_is_self_and_nonce_only(self):
         """DEBUG off: no CDN host and no 'unsafe-inline' reach the header.
