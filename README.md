@@ -293,9 +293,15 @@ The suite lives in `polls/tests.py` (core), `polls/test_config_guards.py`
 (production-configuration-guard and static-asset-URL regressions),
 `polls/test_anonymous_ballot_privacy.py` (anonymous-ballot privacy and
 client-IP anonymization contracts), `polls/test_csp_vendored_assets.py`
-(vendored-asset URLs, no inline styles, tightened-CSP headers), and
+(vendored-asset URLs, no inline styles, tightened-CSP headers),
 `polls/test_choice_bulk_delete_guard.py` (the admin bulk-delete guard on
-voted polls); all are discovered by `manage.py test polls`.
+voted polls), `polls/test_admin_record_add_guards.py` (ballots and vote rows
+are operational records: the admin offers no add form, and the poll
+changelist's Ballots column renders from one annotated aggregate),
+`polls/test_vote_option_markup.py` (the vote-option highlight hook), and
+`polls/test_no_leaked_template_syntax.py` (no raw template syntax on ANY
+rendered page — both vote-form branches, error re-renders, voted/frozen
+states); all are discovered by `manage.py test polls`.
 
 ```bash
 python manage.py test polls        # run everything against SQLite
@@ -320,8 +326,12 @@ digest of their own window), and
 trusted-proxy client-IP resolution (spoof attempts,
 short/garbage chains fall back to `REMOTE_ADDR`), the production configuration
 guard (`_production_config_problems`: SQLite/cache/email branches), and
-server-absolute static asset URLs on nested routes, plus a regression guard
-against leaking template comments into rendered results HTML.
+server-absolute static asset URLs on nested routes, a regression guard
+against leaking template syntax (`{# … #}` comment spans only work on a
+single line — a multi-line one used to leak raw text into rendered pages,
+and inside the share page's `<script>` it was a JS syntax error that
+disabled its copy buttons; every public surface is now guarded), and the
+admin record guards above.
 
 ### PostgreSQL
 
@@ -517,9 +527,11 @@ Postgres path above. MySQL is **not** a verified production backend.
 - **Counter integrity.** `Ballot.user` is `SET_NULL`, so deleting a user never
   cascades their ballots (or the counters that count them) away. The admin
   makes the denormalised counters read-only, locks `poll_type` and choice
-  edits once a poll has ballots, and recounts counters after ballot/vote row
-  deletions; `python manage.py recount_poll` repairs any residual drift from
-  the `Vote` rows.
+  edits once a poll has ballots, recounts counters after ballot/vote row
+  deletions, and refuses hand-made Ballot/Vote rows entirely (their add
+  forms were empty and their submit crashed with a raw 500 — the vote path
+  is the only writer); `python manage.py recount_poll` repairs any residual
+  drift from the `Vote` rows.
 - **Output escaping.** All user content is rendered through Django's
   auto-escaping template engine; no user-supplied HTML is trusted.
 
