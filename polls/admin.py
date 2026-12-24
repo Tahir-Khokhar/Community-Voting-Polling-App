@@ -3,6 +3,7 @@
 from django import forms
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
+from django.db.models import Count
 
 from .models import Ballot, Choice, Poll, Vote
 
@@ -134,6 +135,22 @@ class PollAdmin(admin.ModelAdmin):
     readonly_fields = ("slug", "created_at")
     inlines = [ChoiceInline]
     form = PollAdminForm
+
+    def get_queryset(self, request):
+        # Annotate the ballot count once for the whole change-list so the
+        # ``total_ballots`` column below does not fire a COUNT query per row
+        # (an N+1 across the admin's poll listing — the same fix the home
+        # page listing already applies). The display method prefers the
+        # annotation and falls back to the model method for bare instances.
+        return super().get_queryset(request).annotate(_ballot_total=Count("ballots"))
+
+    @admin.display(description="Total ballots", ordering="_ballot_total")
+    def total_ballots(self, obj):
+        # This admin method shadows the Poll model method of the same name in
+        # list_display only; every other caller (guards, forms) keeps using
+        # the model method unchanged.
+        annotated = getattr(obj, "_ballot_total", None)
+        return obj.total_ballots() if annotated is None else annotated
 
     def get_readonly_fields(self, request, obj=None):
         readonly = super().get_readonly_fields(request, obj)

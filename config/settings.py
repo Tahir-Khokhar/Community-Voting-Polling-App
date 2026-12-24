@@ -75,6 +75,25 @@ if not DEBUG and not IS_TEST_RUN:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 
+def _env_int(name: str, default: int) -> int:
+    """
+    Read an integer environment variable, or ``default`` when it is unset or
+    empty. A non-numeric value raises ``ImproperlyConfigured`` naming the
+    variable, so a typo like ``DJANGO_EMAIL_PORT=58O`` fails with an
+    actionable message instead of a bare ``ValueError`` traceback buried in
+    settings import.
+    """
+    raw = os.environ.get(name, "")
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        raise ImproperlyConfigured(
+            "%s must be an integer, got %r." % (name, raw)
+        ) from None
+
+
 # --- Reverse proxy / client IP resolution ---------------------------------
 # How many trusted reverse proxies (nginx, Caddy, a cloud load balancer) sit
 # in front of Django. 0 = direct connections (the dev-server default):
@@ -97,7 +116,7 @@ if not DEBUG and not IS_TEST_RUN:
 # the depth higher than the real chain would shift the selection into the
 # client-chosen part of the header. Mirrors the trust model of
 # SECURE_PROXY_SSL_HEADER above.
-TRUSTED_PROXY_DEPTH = int(os.environ.get("DJANGO_TRUSTED_PROXY_DEPTH", "0") or "0")
+TRUSTED_PROXY_DEPTH = _env_int("DJANGO_TRUSTED_PROXY_DEPTH", 0)
 TRUSTED_PROXY_HEADER = os.environ.get(
     "DJANGO_TRUSTED_PROXY_HEADER", "HTTP_X_FORWARDED_FOR"
 )
@@ -188,7 +207,7 @@ EMAIL_BACKEND = os.environ.get(
     "django.core.mail.backends.console.EmailBackend",
 )
 EMAIL_HOST = os.environ.get("DJANGO_EMAIL_HOST", "")
-EMAIL_PORT = int(os.environ.get("DJANGO_EMAIL_PORT", "587"))
+EMAIL_PORT = _env_int("DJANGO_EMAIL_PORT", 587)
 EMAIL_HOST_USER = os.environ.get("DJANGO_EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("DJANGO_EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.environ.get("DJANGO_EMAIL_USE_TLS", "true").lower() in ("true", "1", "yes")

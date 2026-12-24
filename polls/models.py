@@ -171,12 +171,20 @@ class Poll(models.Model):
         queries regardless of choice count. Use this for rendering percentage
         bars instead of calling ``total_votes()`` once per choice (which is
         N+1 queries); each percent is the choice's share of the metric sum.
+
+        The score is read straight off the choice fields rather than via
+        ``choice.effective_score``: that property dereferences ``choice.poll``,
+        which is one poll-row query per choice when the choices queryset was
+        not built with ``select_related('poll')`` — the exact N+1 that
+        ``poll_extras.percentage_bar`` documents avoiding. ``self`` already
+        knows its own type, so no per-choice lookup is needed.
         """
-        metric = "borda_score" if self.is_ranked else "vote_count"
+        is_ranked = self.is_ranked
+        metric = "borda_score" if is_ranked else "vote_count"
         total = self.choices.aggregate(total=Sum(metric))["total"] or 0
         pairs = []
         for choice in self.choices.all():
-            score = choice.effective_score
+            score = choice.borda_score if is_ranked else choice.vote_count
             pairs.append((choice, round(score / total * 100, 1) if total else 0.0))
         return pairs, total
 
