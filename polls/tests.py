@@ -1,35 +1,26 @@
-"""Test suite for the polls app.
+"""Test suite for the polls app: core voting mechanics.
 
-Covers the core voting mechanics (single + ranked), the tamper-proof anonymous
-token, the race-safe counter updates (including the IntegrityError -> AlreadyVoted
-fallback), and the main view flows. Run with ``python manage.py test polls``.
+Covers single + ranked voting, the tamper-proof anonymous token, the
+race-safe counter updates (including the IntegrityError -> AlreadyVoted
+fallback) and the query-count guards. The flow, integrity, regression and
+client-IP suites live in the sibling ``polls/test_*.py`` modules.
+Run with ``python manage.py test polls``.
 """
 
 from datetime import timedelta
-import re
-import threading
 from unittest.mock import patch
 
 from django.conf import settings
-from django.contrib.admin.sites import AdminSite
 from django.contrib.auth.models import User
-from django.contrib.messages import constants as message_constants
-from django.contrib.messages.storage.base import Message
-from django.core import mail
-from django.core.cache import cache
-from django.core.management import CommandError, call_command
-from django.db import IntegrityError, connection, close_old_connections, transaction
-from django.template import Context, Template
-from django.test import RequestFactory, TestCase, TransactionTestCase, override_settings
+from django.db import connection
+from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from .admin import BallotAdmin, ChoiceAdmin, ChoiceInline, PollAdmin, VoteAdmin
-from .exceptions import AlreadyVoted, InvalidVote, PollClosed, RateLimited
-from .models import Ballot, Choice, Poll, Vote
+from .exceptions import AlreadyVoted, InvalidVote, PollClosed
+from .models import Ballot, Choice, Poll
 from .signing import cookie_name, mint_voter_token, verify_voter_token
 from .templatetags.poll_extras import pct
-from .throttling import anonymized_ip, client_ip, vote_attempt_allowed
 
 
 def make_poll(title="Test poll", poll_type="single", voting_mode="anonymous",
