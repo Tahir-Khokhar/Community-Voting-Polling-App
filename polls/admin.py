@@ -240,6 +240,14 @@ class BallotAdmin(admin.ModelAdmin):
     # user, or token) would desync the denormalised counters from the rows.
     readonly_fields = ("poll", "voter", "voter_token", "client_ip_hash", "created_at")
 
+    def has_add_permission(self, request):
+        # Ballots are written only by Poll.cast_vote(). With every field
+        # read-only, the admin's "Add ballot" form rendered empty, and saving
+        # it crashed with a raw 500 (NOT NULL constraint failed:
+        # polls_ballot.poll_id) — the moment anyone clicked the button.
+        # Block adds outright: the vote path is the only writer.
+        return False
+
     @admin.display(
         description="Voter (account shown on authenticated polls only)",
         ordering="user",
@@ -280,6 +288,12 @@ class VoteAdmin(admin.ModelAdmin):
     # Same immutability rule as Ballot: hand-editing vote rows (or deleting
     # them) would leave the stored counters counting votes that no longer exist.
     readonly_fields = ("ballot", "choice", "rank")
+
+    def has_add_permission(self, request):
+        # Same footgun as BallotAdmin: an all-readonly add form whose submit
+        # crashed with a 500 (NOT NULL constraint failed: polls_vote.choice_id).
+        # Vote rows are written only by Poll.cast_vote() / bulk_create.
+        return False
 
     def delete_model(self, request, obj):
         poll = obj.choice.poll

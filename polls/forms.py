@@ -102,7 +102,7 @@ ChoiceFormSet = inlineformset_factory(
     min_num=2,
     validate_min=True,
     can_delete=False,
-    widgets={"text": forms.TextInput(attrs={"placeholder": "Choice text"})},
+    widgets={"text": forms.TextInput(attrs={"placeholder": "Choice text", "aria-label": "Choice text"})},
     labels={"text": ""},
 )
 
