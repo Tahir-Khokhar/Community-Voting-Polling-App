@@ -96,7 +96,6 @@ h1, h2, h3, .font-display { font-family: 'Sora', 'Inter', system-ui, sans-serif;
 .chip-closed { background: rgba(148, 163, 184, .12); color: #9db0cd; border: 1px solid rgba(148, 163, 184, .25); }
 .chip-blue   { background: rgba(59, 130, 246, .12);  color: #93c5fd; border: 1px solid rgba(96, 165, 250, .30); }
 .chip-slate  { background: rgba(148, 163, 184, .10); color: #b8c7de; border: 1px solid rgba(148, 163, 184, .22); }
-.chip-warn   { background: rgba(251, 191, 36, .10);  color: #fcd34d; border: 1px solid rgba(251, 191, 36, .30); }
 
 /* --- Animated gradient border ------------------------------------------------ */
 @property --angle { syntax: '<angle>'; initial-value: 0deg; inherits: false; }
@@ -187,12 +186,6 @@ input[type="radio"], input[type="checkbox"] { width: auto; accent-color: #3b82f6
 }
 
 /* --- Result bars -------------------------------------------------------------------- */
-.bar-track {
-  height: .625rem; border-radius: 9999px;
-  background: rgba(148, 163, 184, .12);
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgba(2, 6, 23, .6) inset;
-}
 .bar-fill {
   height: 100%; border-radius: inherit; position: relative; overflow: hidden;
   background: linear-gradient(90deg, #2563eb, #7c3aed);
@@ -205,7 +198,6 @@ input[type="radio"], input[type="checkbox"] { width: auto; accent-color: #3b82f6
   transform: translateX(-100%);
   animation: bar-shine 2.6s ease-in-out .9s infinite;
 }
-.bar-cyan { background: linear-gradient(90deg, #0891b2, #22d3ee); box-shadow: 0 0 16px rgba(34, 211, 238, .5); }
 .bar-zero { background: rgba(148, 163, 184, .25); box-shadow: none; }
 .bar-zero::after { display: none; }
 @keyframes grow-bar { from { width: 0; } }
