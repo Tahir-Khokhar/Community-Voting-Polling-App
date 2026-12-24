@@ -318,14 +318,6 @@ input[type="radio"], input[type="checkbox"] { width: auto; accent-color: #3b82f6
 .pct-99 { width: 99%; }
 .pct-100 { width: 100%; }
 
-/* --- Donut chart (built from real percentages by premium3d.js) ------------------------ */
-.donut-seg {
-  transition: stroke-dasharray .9s cubic-bezier(.22, 1, .36, 1);
-  filter: drop-shadow(0 0 6px rgba(99, 102, 241, .45));
-}
-.donut-center-value { font: 700 1.3rem 'Sora', sans-serif; fill: #f1f5fb; }
-.donut-center-label { font: 600 .55rem 'Inter', sans-serif; fill: #7d8fb0; letter-spacing: .12em; }
-
 /* --- Scroll reveal + page transitions -------------------------------------------------- */
 .reveal { opacity: 0; transform: translateY(16px) scale(.988); transition: opacity .6s ease, transform .65s cubic-bezier(.22, 1, .36, 1); }
 .reveal.is-visible { opacity: 1; transform: none; }

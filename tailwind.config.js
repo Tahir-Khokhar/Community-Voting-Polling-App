@@ -2,12 +2,16 @@
 // Tailwind build config — replaces the `tailwind.config = {...}` object that
 // used to live in an inline <script> in polls/templates/polls/base.html when
 // the app ran on the Play CDN. The class inventory must match: content scans
-// every template and the small JS files that toggle utility classes.
+// every template, the small JS files that toggle utility classes, AND
+// polls/templatetags/poll_extras.py, which builds alert CSS class strings in
+// Python (message_alert) — without it, the first class used ONLY there would
+// be silently missing from the compiled stylesheet.
 module.exports = {
   content: [
     "polls/templates/**/*.html",
     "templates/**/*.html",
     "static/js/*.js",
+    "polls/templatetags/*.py",
   ],
   theme: {
     extend: {
