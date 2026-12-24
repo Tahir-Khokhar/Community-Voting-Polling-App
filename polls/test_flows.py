@@ -259,9 +259,9 @@ class FullFlowTests(TestCase):
 
     def test_inline_scripts_carry_csp_nonce(self):
         # Regression: the create/share pages' inline scripts MUST carry the
-        # per-request nonce — production CSP drops 'unsafe-inline' from
-        # script-src, so a nonce-less inline script is blocked and the
-        # add-choice / copy buttons silently die.
+        # per-request nonce — script-src lists no 'unsafe-inline' in any mode,
+        # so a nonce-less inline script is blocked and the add-choice / copy
+        # buttons silently die.
         resp = self.client.get("/create/")
         self.assertIn('nonce="', resp.content.decode())
         poll = make_poll()

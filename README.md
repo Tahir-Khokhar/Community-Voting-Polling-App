@@ -267,11 +267,10 @@ python manage.py runserver         # http://127.0.0.1:8000
 The dev settings use SQLite and the committed compiled Tailwind stylesheet
 (`static/css/tailwind.min.css`) — there is no runtime CSS CDN. With
 `DJANGO_DEBUG=True` the voter cookie is **not** marked `Secure` (so it sets
-over plain HTTP). In dev, `script-src` still carries the convenience
-`'unsafe-inline'`, but a per-request nonce governs inline scripts (per the
-CSP spec a nonce takes precedence over `'unsafe-inline'`), and the middleware
-strips `'unsafe-inline'` from `script-src` whenever `DEBUG` is off — so
-production headers are `'self'` + nonce only. `style-src` has no
+over plain HTTP). `script-src` is `'self'` + a per-request nonce in every
+mode — dev included: every inline script carries `nonce="{{ csp_nonce }}"`,
+so `'unsafe-inline'` is never listed (a nonce-less inline script is blocked
+in dev too, which the test suite pins). `style-src` likewise has no
 `'unsafe-inline'` in either mode: Tailwind is compiled locally and no template
 ships an inline style attribute. With `DJANGO_DEBUG` unset the app fails safe
 (`DEBUG=False`): secure cookies and HTTPS redirect switch on, and seeding is
@@ -438,8 +437,8 @@ Postgres path above. MySQL is **not** a verified production backend.
   `DEBUG=False`. Session and CSRF cookies are Secure when `DEBUG=False`.
 - **CSP.** A strict baseline (`default-src 'self'`, `frame-ancestors 'none'`,
   `base-uri 'none'`, `form-action 'self'`). Inline scripts run by per-request
-  nonce; `'unsafe-inline'` never reaches a production `script-src` (the
-  middleware strips it when `DEBUG` is off) and `style-src` never lists it at
+  nonce; `'unsafe-inline'` is never listed for `script-src` — in dev or
+  production — and `style-src` never lists it at
   all. Every asset is same-origin: Tailwind is compiled locally
   (`static/css/tailwind.min.css`, rebuilt via `npm run build:css`) and HTMX is
   vendored at `static/vendor/htmx.min.js` — the exact 1.9.12 build the old CDN
