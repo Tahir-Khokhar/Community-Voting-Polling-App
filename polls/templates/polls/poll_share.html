@@ -48,11 +48,13 @@
 
 <script nonce="{{ csp_nonce }}">
 (function () {
-  {# navigator.clipboard only exists in a secure context (HTTPS or localhost):
+  /* navigator.clipboard only exists in a secure context (HTTPS or localhost):
      on a plain-HTTP LAN address a bare writeText() call would throw and the
      button would die silently. Every button now degrades to visible "Copy
      failed" feedback, and a rejected permission promise no longer produces an
-     unhandled rejection. #}
+     unhandled rejection. (A JS comment, not a Django template comment: a
+     multi-line Django comment would be emitted raw inside this script tag
+     and is a JS syntax error that kills the whole block.) */
   function copyWithFeedback(btn, getText) {
     var old = btn.textContent;
     var done = function (ok) {

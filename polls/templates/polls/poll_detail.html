@@ -11,7 +11,8 @@
         {% else %}chip-open{% endif %}">
         {% if poll.is_expired %}Closed{% else %}Open{% endif %}
       </span>
-      <span class="chip chip-blue capitalize">{{ poll.poll_type|cut:'choice'|cut:' ' }} choice</span>
+      {# poll_type is "single"/"ranked"; the old |cut:'choice'|cut:' ' filters matched nothing and are gone. #}
+      <span class="chip chip-blue capitalize">{{ poll.poll_type }} choice</span>
       <span class="chip chip-slate capitalize">{{ poll.voting_mode }} voting</span>
       {% if poll.expires_at %}
         <span class="text-ink-400">Expires {{ poll.expires_at|date:"M j, Y · H:i" }}</span>

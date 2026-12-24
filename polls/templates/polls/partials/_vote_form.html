@@ -2,9 +2,13 @@
 {# Vote form partial — swapped into #poll-interactive. #}
 <div id="poll-interactive" class="space-y-4">
   {% if not poll.requires_auth %}
-    {# Review follow-up: the per-browser caveat must be visible to the people
-       it affects — the voters — not only in the README. Authenticated polls
-       enforce one vote per account and need no caveat here. #}
+    {% comment %}
+      Review follow-up: the per-browser caveat must be visible to the people
+      it affects — the voters — not only in the README. Authenticated polls
+      enforce one vote per account and need no caveat here. (Multi-line notes
+      must use the comment tag: the single-line comment form does not span
+      lines and would leak its raw text into the rendered HTML.)
+    {% endcomment %}
     <div class="rounded-md border border-amber-200 bg-amber-50 text-amber-800 px-3 py-2 text-xs leading-relaxed">
       <span class="font-medium">Anonymous voting:</span> one vote per browser —
       your ballot is tied to a signed cookie in this browser. Clearing cookies
@@ -55,10 +59,14 @@
       {% else %}
         <fieldset class="space-y-2">
           {% for choice in vote_form.choice %}
-            {# vote-option lets premium3d.js mark the selected radio with
-               .is-selected (styled in premium3d.css) — a documented UI
-               feature that previously never fired because the hook class
-               was missing from this markup. #}
+            {% comment %}
+              vote-option lets premium3d.js mark the selected radio with
+              .is-selected (styled in premium3d.css) — a documented UI
+              feature that previously never fired because the hook class
+              was missing from this markup. (Written with the comment tag:
+              the single-line comment form does not span lines and would
+              leak raw text into the HTML.)
+            {% endcomment %}
             <label class="vote-option flex items-center gap-3 rounded-md border border-ink-200 px-3 py-2.5 hover:border-brand-300 hover:bg-brand-50/40 transition-colors cursor-pointer">
               {{ choice.tag }}
               <span class="text-sm font-medium text-ink-800">{{ choice.choice_label }}</span>

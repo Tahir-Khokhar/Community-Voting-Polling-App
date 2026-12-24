@@ -17,15 +17,14 @@
       </div>
     {% endif %}
     <div>
-      <label class="block text-sm font-medium text-ink-700 mb-1" for="id_username">Username</label>
-      <input type="text" name="username" id="id_username" autofocus autocapitalize="none"
-             class="w-full rounded-md border-ink-200 px-3 py-2 text-sm focus:border-brand-400 focus:ring-brand-400">
+      {# Bound fields carry autocomplete="username" / "current-password", re-fill the username after a failed sign-in, and match the other auth pages. #}
+      <label class="block text-sm font-medium text-ink-700 mb-1" for="{{ form.username.id_for_label }}">Username</label>
+      {{ form.username }}
       {% if form.username.errors %}<p class="text-xs text-red-300 mt-1">{{ form.username.errors|join:", " }}</p>{% endif %}
     </div>
     <div>
-      <label class="block text-sm font-medium text-ink-700 mb-1" for="id_password">Password</label>
-      <input type="password" name="password" id="id_password"
-             class="w-full rounded-md border-ink-200 px-3 py-2 text-sm focus:border-brand-400 focus:ring-brand-400">
+      <label class="block text-sm font-medium text-ink-700 mb-1" for="{{ form.password.id_for_label }}">Password</label>
+      {{ form.password }}
       {% if form.password.errors %}<p class="text-xs text-red-300 mt-1">{{ form.password.errors|join:", " }}</p>{% endif %}
     </div>
     <button type="submit"

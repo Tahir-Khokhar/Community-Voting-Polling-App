@@ -9,12 +9,10 @@
       {{ percent|floatformat:0 }}%
     </span>
   </div>
-  {# Width comes from the generated .pct-N utility (premium3d.css) — no inline style attr, so style-src can drop 'unsafe-inline'. #}
+  {# Width from the .pct-N utility (no inline style attr); zero-share bars use .bar-zero — the old conditional bg-* classes never rendered because .bar-fill's gradient (loaded after Tailwind) always paints over background-color. #}
   <div class="h-2.5 w-full rounded-full bg-ink-100 overflow-hidden">
     <div class="bar-fill h-full rounded-full
-      {% if percent == 0 %}bg-ink-200
-      {% elif percent >= 50 %}bg-brand-600
-      {% else %}bg-brand-400{% endif %}
+      {% if percent == 0 %}bar-zero{% endif %}
       pct-{{ percent|floatformat:0 }}">
     </div>
   </div>
