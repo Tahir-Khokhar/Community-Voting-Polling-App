@@ -6,21 +6,54 @@ Regression tests for the production configuration guard and static asset URLs.
   SQLite standing in for PostgreSQL (data lost on restart, broken under
   concurrent writes), a process-local throttle cache (per-worker counters),
   or console-only password-reset mail that never reaches users.
+* ``config.settings._env_int()`` — integer environment variables
+  (``DJANGO_EMAIL_PORT``, ``DJANGO_TRUSTED_PROXY_DEPTH``) must fail with an
+  actionable ``ImproperlyConfigured`` naming the variable when a deploy sets
+  a non-numeric value, instead of a bare ``ValueError`` traceback from deep
+  inside settings import.
 * ``STATIC_URL`` / ``MEDIA_URL`` must be server-absolute. A relative
   ``"static/"`` made ``{% static %}`` emit page-relative URLs, so on
   ``/<slug:slug>/`` the browser requested ``/<slug>/static/css/...`` and every
   asset on a poll page 404ed.
 
 The guard itself runs at settings-import time (skipped for test runs and
-``DJANGO_DEBUG=True``); these tests exercise its decision function directly.
+``DJANGO_DEBUG=True``); these tests exercise its decision functions directly.
 """
 
+import os
+from unittest.mock import patch
+
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.test import TestCase
 
-from config.settings import _production_config_problems
+from config.settings import _env_int, _production_config_problems
 
 from .tests import make_poll
+
+
+class EnvIntTests(TestCase):
+    """_env_int(): integer env vars fail loudly and clearly on bad values."""
+
+    PROBE = "PROBE_ENV_INT_NOT_A_REAL_SETTING"
+
+    def test_unset_and_empty_fall_back_to_default(self):
+        self.assertEqual(_env_int(self.PROBE, 7), 7)
+        with patch.dict(os.environ, {self.PROBE: ""}):
+            self.assertEqual(_env_int(self.PROBE, 7), 7)
+
+    def test_numeric_values_parse(self):
+        with patch.dict(os.environ, {self.PROBE: "12"}):
+            self.assertEqual(_env_int(self.PROBE, 7), 12)
+        with patch.dict(os.environ, {self.PROBE: "-3"}):
+            self.assertEqual(_env_int(self.PROBE, 7), -3)
+
+    def test_non_numeric_value_raises_improperly_configured_naming_the_var(self):
+        with patch.dict(os.environ, {self.PROBE: "58O"}):  # letter O, not zero
+            with self.assertRaises(ImproperlyConfigured) as ctx:
+                _env_int(self.PROBE, 7)
+        self.assertIn(self.PROBE, str(ctx.exception))
+        self.assertIn("58O", str(ctx.exception))
 
 
 class ProductionConfigGuardTests(TestCase):
