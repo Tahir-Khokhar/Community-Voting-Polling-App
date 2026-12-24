@@ -47,20 +47,36 @@
 </div>
 
 <script nonce="{{ csp_nonce }}">
-document.querySelectorAll('[data-copy]').forEach(function (btn) {
-  btn.addEventListener('click', function () {
-    navigator.clipboard.writeText(btn.getAttribute('data-copy'));
-    const old = btn.textContent;
-    btn.textContent = 'Copied!';
-    setTimeout(function () { btn.textContent = old; }, 1200);
+(function () {
+  {# navigator.clipboard only exists in a secure context (HTTPS or localhost):
+     on a plain-HTTP LAN address a bare writeText() call would throw and the
+     button would die silently. Every button now degrades to visible "Copy
+     failed" feedback, and a rejected permission promise no longer produces an
+     unhandled rejection. #}
+  function copyWithFeedback(btn, getText) {
+    var old = btn.textContent;
+    var done = function (ok) {
+      btn.textContent = ok ? 'Copied!' : 'Copy failed';
+      setTimeout(function () { btn.textContent = old; }, 1200);
+    };
+    if (!navigator.clipboard || !navigator.clipboard.writeText) { done(false); return; }
+    navigator.clipboard.writeText(getText()).then(
+      function () { done(true); },
+      function () { done(false); }
+    );
+  }
+
+  document.querySelectorAll('[data-copy]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      copyWithFeedback(btn, function () { return btn.getAttribute('data-copy'); });
+    });
   });
-});
-document.querySelector('[data-copy-embed]')?.addEventListener('click', function (btn) {
-  var btn = this;
-  navigator.clipboard.writeText(btn.previousElementSibling.value);
-  var old = btn.textContent;
-  btn.textContent = 'Copied!';
-  setTimeout(function () { btn.textContent = old; }, 1200);
-});
+
+  var embedBtn = document.querySelector('[data-copy-embed]');
+  embedBtn?.addEventListener('click', function () {
+    var btn = this;
+    copyWithFeedback(btn, function () { return btn.previousElementSibling.value; });
+  });
+})();
 </script>
 {% endblock %}

@@ -55,7 +55,11 @@
       {% else %}
         <fieldset class="space-y-2">
           {% for choice in vote_form.choice %}
-            <label class="flex items-center gap-3 rounded-md border border-ink-200 px-3 py-2.5 hover:border-brand-300 hover:bg-brand-50/40 transition-colors cursor-pointer">
+            {# vote-option lets premium3d.js mark the selected radio with
+               .is-selected (styled in premium3d.css) — a documented UI
+               feature that previously never fired because the hook class
+               was missing from this markup. #}
+            <label class="vote-option flex items-center gap-3 rounded-md border border-ink-200 px-3 py-2.5 hover:border-brand-300 hover:bg-brand-50/40 transition-colors cursor-pointer">
               {{ choice.tag }}
               <span class="text-sm font-medium text-ink-800">{{ choice.choice_label }}</span>
             </label>
