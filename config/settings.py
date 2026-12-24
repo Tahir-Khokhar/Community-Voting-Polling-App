@@ -372,15 +372,12 @@ X_FRAME_OPTIONS = "DENY"
 # arrow's SVG data-URI) — every rendered <img> is the app's own QR endpoint,
 # so no blanket https: host is needed. font-src only needs fonts.gstatic.com,
 # which serves the actual .woff2 files; the fonts.googleapis.com stylesheet
-# itself is covered by style-src. script-src keeps the documented dev-
-# convenience 'unsafe-inline' — the middleware strips it from the emitted
-# header whenever DEBUG is off, so production inline scripts are governed by
-# the per-request nonce alone.
+# itself is covered by style-src. script-src is 'self' plus the per-request
+# nonce in every mode — no 'unsafe-inline' in dev either: every inline script
+# in the templates carries nonce="{{ csp_nonce }}" (pinned by tests), so
+# there is nothing left for a blanket 'unsafe-inline' to allow.
 CSP_DEFAULT_SRC = ("'self'",)
-CSP_SCRIPT_SRC = (
-    "'self'",
-    "'unsafe-inline'",               # dev convenience; stripped in production
-)
+CSP_SCRIPT_SRC = ("'self'",)
 CSP_STYLE_SRC = (
     "'self'",
     "https://fonts.googleapis.com",  # Google Fonts CSS stylesheet

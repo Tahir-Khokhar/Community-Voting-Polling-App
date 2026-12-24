@@ -1,5 +1,4 @@
-"""
-Regression tests for vendored assets and the tightened CSP.
+"""Regression tests for vendored assets and the tightened CSP.
 
 Tailwind is compiled locally (``static/css/tailwind.min.css``, built from
 ``static/css/tailwind.src.css`` + ``tailwind.config.js``) and HTMX is vendored
@@ -99,9 +98,8 @@ class VendoredAssetCspTests(TestCase):
     def test_production_script_src_is_self_and_nonce_only(self):
         """DEBUG off: no CDN host and no 'unsafe-inline' reach the header.
 
-        The middleware strips the dev-convenience 'unsafe-inline' from
-        script-src when DEBUG is off, so inline scripts are governed by the
-        per-request nonce alone.
+        script-src is 'self' + the per-request nonce in every mode — inline
+        scripts are governed by the nonce alone.
         """
         resp = self.client.get("/")
         script_src = resp["Content-Security-Policy"].split("script-src")[1].split(";")[0]
