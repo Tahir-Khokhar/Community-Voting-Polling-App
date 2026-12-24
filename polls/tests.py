@@ -412,13 +412,16 @@ class SecurityHeadersTests(TestCase):
         self.assertIn("'nonce-", csp)
 
     @override_settings(DEBUG=True)
-    def test_csp_unsafe_inline_kept_in_dev(self):
-        # DEBUG=True -> 'unsafe-inline' retained for dev convenience. A nonce
-        # takes precedence over 'unsafe-inline' per the CSP spec, so the nonce
-        # still governs inline scripts.
+    def test_csp_unsafe_inline_absent_in_dev(self):
+        # Dev and production are identical: script-src is 'self' + nonce only.
+        # Every inline script in the templates carries the nonce (pinned by
+        # test_inline_scripts_carry_csp_nonce), so 'unsafe-inline' would add
+        # nothing — its reappearance here means a CSP regression.
         resp = self.client.get("/")
         script_src = resp["Content-Security-Policy"].split("script-src")[1].split(";")[0]
-        self.assertIn("'unsafe-inline'", script_src)
+        self.assertIn("'self'", script_src)
+        self.assertIn("'nonce-", script_src)
+        self.assertNotIn("'unsafe-inline'", script_src)
 
     @override_settings(DEBUG=False)
     def test_csp_unsafe_inline_dropped_in_production(self):
