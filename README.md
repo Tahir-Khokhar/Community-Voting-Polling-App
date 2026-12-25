@@ -456,7 +456,9 @@ Postgres path above. MySQL is **not** a verified production backend.
   `request.user == poll.created_by or request.user.is_superuser` server-side;
   poll creation requires login. User IDs and ownership are never trusted from
   the browser. Sign-up runs Django's password validators (minimum length,
-  common-password, all-numeric) server-side before any account is created.
+  common-password, all-numeric) server-side before any account is created,
+  and enforces a unique, case-insensitive email address — one account per
+  address, so password-reset mail can only ever reach one account.
 - **Throttle.** A per-IP+poll vote-attempt limiter (Django cache) brakes
   scripted abuse of the vote endpoint. It is an abuse brake, not a security
   boundary. The client address comes from `polls.throttling.client_ip()`:

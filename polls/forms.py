@@ -10,6 +10,7 @@ Two concerns:
 """
 
 from django import forms
+from django.contrib.auth import get_user_model
 from django.contrib.auth.forms import UserCreationForm
 from django.forms import inlineformset_factory
 from django.utils import timezone
@@ -210,3 +211,20 @@ class SignUpForm(UserCreationForm):
         self.fields["password2"].widget.attrs.update(
             {"placeholder": "Repeat the password", "autocomplete": "new-password"}
         )
+
+    def clean_email(self):
+        """
+        One account per email address (case-insensitive).
+
+        Django's built-in ``User.email`` is not unique, and the password-reset
+        flow sends a reset link for *every* account matching the submitted
+        address — two accounts on one email would make account recovery
+        ambiguous (each link resets a different account). Signup therefore
+        rejects an email that any existing account already uses.
+        """
+        email = self.cleaned_data.get("email")
+        if email and get_user_model().objects.filter(email__iexact=email).exists():
+            raise forms.ValidationError(
+                "An account with this email address already exists."
+            )
+        return email

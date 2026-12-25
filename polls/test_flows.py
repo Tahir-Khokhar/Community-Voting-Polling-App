@@ -366,6 +366,30 @@ class SignUpTests(TestCase):
         self.assertContains(resp, "already exists")
         self.assertEqual(User.objects.filter(username="taken").count(), 1)
 
+    def test_signup_duplicate_email_rejected(self):
+        # Password-reset mail is addressed to the email, not the username:
+        # two accounts on one address would receive each other's reset links.
+        User.objects.create_user("first", email="dup@example.com", password="x")
+        data = {
+            "username": "second", "email": "dup@example.com",
+            "password1": "sUp3r-secret-pass", "password2": "sUp3r-secret-pass",
+        }
+        resp = self.client.post("/accounts/signup/", data)
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "already exists")
+        self.assertEqual(User.objects.filter(email__iexact="dup@example.com").count(), 1)
+
+    def test_signup_duplicate_email_rejected_case_insensitively(self):
+        User.objects.create_user("owner", email="Dup@Example.com", password="x")
+        data = {
+            "username": "other", "email": "dup@EXAMPLE.com",
+            "password1": "sUp3r-secret-pass", "password2": "sUp3r-secret-pass",
+        }
+        resp = self.client.post("/accounts/signup/", data)
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(User.objects.filter(username="other").exists())
+        self.assertEqual(User.objects.filter(email__iexact="dup@example.com").count(), 1)
+
     def test_signup_password_mismatch_rejected(self):
         data = {
             "username": "mismatch", "email": "m@example.com",
